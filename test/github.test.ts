@@ -280,7 +280,11 @@ describe('fetchPreviousReviewMarker', () => {
 
     const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
-    assert.deepEqual(result, { headSha: sha, mergeBaseSha: mergeBase });
+    assert.deepEqual(result, {
+      headSha: sha,
+      mergeBaseSha: mergeBase,
+      body: state.issueComments[0]?.body,
+    });
   });
 
   it('returns the head sha when the marker is a legacy marker without a merge base', async () => {
@@ -295,7 +299,7 @@ describe('fetchPreviousReviewMarker', () => {
 
     const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
-    assert.deepEqual(result, { headSha: sha });
+    assert.deepEqual(result, { headSha: sha, body: state.issueComments[0]?.body });
   });
 
   it('returns undefined when there is no summary comment', async () => {
@@ -314,7 +318,7 @@ describe('fetchPreviousReviewMarker', () => {
 
     const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
-    assert.deepEqual(result, {});
+    assert.deepEqual(result, { body: state.issueComments[0]?.body });
   });
 
   it('ignores a summary comment written by somebody else', async () => {

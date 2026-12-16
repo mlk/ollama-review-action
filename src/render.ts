@@ -104,6 +104,18 @@ export function parseSummaryMarker(body: string): SummaryMarker {
   };
 }
 
+/** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
+export function replaceSummaryMarkerMergeBase(body: string, mergeBaseSha: string): string {
+  const marker = new RegExp(`${MARKER_SUMMARY}[^>]*-->`).exec(body);
+  if (!marker) {
+    return body;
+  }
+  const updated = /:merge-base=[^\s>:]+/i.test(marker[0])
+    ? marker[0].replace(/:merge-base=[^\s>:]+/i, `:merge-base=${mergeBaseSha}`)
+    : marker[0].replace(/\s*-->$/, `:merge-base=${mergeBaseSha} -->`);
+  return body.slice(0, marker.index) + updated + body.slice(marker.index + marker[0].length);
+}
+
 export interface SummaryBodyOptions {
   /** Head commit this review covers. Recorded in the marker so the next run knows where to start from. */
   headSha?: string;

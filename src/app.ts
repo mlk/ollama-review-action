@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, renderFindingBody, renderSummaryBody } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
 import { selectFiles } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, TokenUsage } from './types';
 
@@ -119,7 +119,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
     } catch (error) {
       deps.info(
-        `Could not determine the merge base for this pull request (${(error as Error).message}); falling back to a full review, and no merge base will be recorded so the next run will too.`,
+        `Could not determine the merge base for this pull request: ${(error as Error).message}`,
       );
     }
 
@@ -216,11 +216,19 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           applyFailGate(
             await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
           );
+          if (mergeBaseMoved && config.postReview) {
+            await upsertSummaryComment(
+              octokit,
+              pullRequest.number,
+              replaceSummaryMarkerMergeBase(previous.body, currentMergeBase),
+              MARKER_SUMMARY,
+            );
+          }
           return;
         }
-        incrementalSince = previous.headSha;
+        incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
         deps.info(
-          `Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous.headSha)}.`,
+          `Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(incrementalSince)}.`,
         );
         reviewed = narrowed;
       }

@@ -36023,7 +36023,7 @@ async function run(deps = exports.defaultDeps) {
             currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
         }
         catch (error) {
-            deps.info(`Could not determine the merge base for this pull request (${error.message}); falling back to a full review, and no merge base will be recorded so the next run will too.`);
+            deps.info(`Could not determine the merge base for this pull request: ${error.message}`);
         }
         const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
         if (!previous) {
@@ -36088,10 +36088,13 @@ async function run(deps = exports.defaultDeps) {
                 if (narrowed.length === 0) {
                     deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
                     applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                    if (mergeBaseMoved && config.postReview) {
+                        await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
+                    }
                     return;
                 }
-                incrementalSince = previous.headSha;
-                deps.info(`Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous.headSha)}.`);
+                incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
+                deps.info(`Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(incrementalSince)}.`);
                 reviewed = narrowed;
             }
         }
@@ -36685,15 +36688,16 @@ async function findStickyComment(octokit, pullNumber, marker) {
 }
 /**
  * Returns the head SHA and merge base recorded in the sticky summary comment
- * from the previous run, or undefined when there is no previous summary
- * comment. A legacy marker may return an empty object (no head/merge base).
+ * from the previous run, along with the comment body, or undefined when there
+ * is no previous summary comment. A legacy marker may return an empty object
+ * (no head/merge base).
  */
 async function fetchPreviousReviewMarker(octokit, pullNumber, marker) {
     const previous = await findStickyComment(octokit, pullNumber, marker);
     if (!previous?.body) {
         return undefined;
     }
-    return (0, render_1.parseSummaryMarker)(previous.body);
+    return { ...(0, render_1.parseSummaryMarker)(previous.body), body: previous.body };
 }
 /**
  * Returns the merge base between `base` and `head` as reported by GitHub,
@@ -37404,6 +37408,7 @@ exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
 exports.parseInlineSeverity = parseInlineSeverity;
 exports.parseSummaryMarker = parseSummaryMarker;
+exports.replaceSummaryMarkerMergeBase = replaceSummaryMarkerMergeBase;
 exports.renderSummaryBody = renderSummaryBody;
 exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -37490,6 +37495,17 @@ function parseSummaryMarker(body) {
         ...(headSha ? { headSha } : {}),
         ...(mergeBaseSha ? { mergeBaseSha } : {}),
     };
+}
+/** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
+function replaceSummaryMarkerMergeBase(body, mergeBaseSha) {
+    const marker = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`).exec(body);
+    if (!marker) {
+        return body;
+    }
+    const updated = /:merge-base=[^\s>:]+/i.test(marker[0])
+        ? marker[0].replace(/:merge-base=[^\s>:]+/i, `:merge-base=${mergeBaseSha}`)
+        : marker[0].replace(/\s*-->$/, `:merge-base=${mergeBaseSha} -->`);
+    return body.slice(0, marker.index) + updated + body.slice(marker.index + marker[0].length);
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];

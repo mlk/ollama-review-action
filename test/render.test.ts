@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummaryMarker, renderFindingBody, renderSummaryBody, severityEmoji } from '../src/render';
+import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummaryMarker, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, severityEmoji } from '../src/render';
 import { Finding } from '../src/types';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -187,6 +187,37 @@ describe('parseSummaryMarker', () => {
 
   it('returns no fields when there is no marker at all', () => {
     assert.deepEqual(parseSummaryMarker('just a comment'), {});
+  });
+});
+
+describe('replaceSummaryMarkerMergeBase', () => {
+  it('replaces an existing merge base in the marker', () => {
+    const body = renderSummaryBody('glm-5.3', 'summary text', [], [], undefined, {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: '1111111111111111111111111111111111111111',
+    });
+
+    const updated = replaceSummaryMarkerMergeBase(body, '2222222222222222222222222222222222222222');
+
+    assert.deepEqual(parseSummaryMarker(updated), {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: '2222222222222222222222222222222222222222',
+    });
+    assert.match(updated, /summary text/);
+  });
+
+  it('appends a merge base when the marker does not have one', () => {
+    const body = renderSummaryBody('glm-5.3', 'summary text', [], [], undefined, {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+    });
+
+    const updated = replaceSummaryMarkerMergeBase(body, '2222222222222222222222222222222222222222');
+
+    assert.equal(parseSummaryMarker(updated).mergeBaseSha, '2222222222222222222222222222222222222222');
+  });
+
+  it('leaves a body without a marker unchanged', () => {
+    assert.equal(replaceSummaryMarkerMergeBase('just a comment', 'abc'), 'just a comment');
   });
 });
 

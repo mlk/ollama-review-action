@@ -696,9 +696,14 @@ describe('run', () => {
       const prompt = recorded.prompts.join('\n');
       assert.match(prompt, /src\/app\.ts/);
       assert.doesNotMatch(prompt, /src\/other\.ts/);
-      assert.ok(logs.some((line) => /Incremental review/i.test(line)));
+      assert.ok(
+        logs.some((line) =>
+          new RegExp(`Incremental review.*since ${previousSha.slice(0, 7)}`).test(line),
+        ),
+      );
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), /Incremental review/);
+      assert.match(String(summary?.body), new RegExp(`since \`${previousSha.slice(0, 7)}\``));
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
     });
 
@@ -744,9 +749,14 @@ describe('run', () => {
         'base-sha...sha123',
         `${previousMergeBase}...${currentMergeBase}`,
       ]);
-      assert.ok(logs.some((line) => /Incremental review/i.test(line)));
+      assert.ok(
+        logs.some((line) =>
+          new RegExp(`Incremental review.*since ${previousMergeBase.slice(0, 7)}`).test(line),
+        ),
+      );
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), /Incremental review/);
+      assert.match(String(summary?.body), new RegExp(`since \`${previousMergeBase.slice(0, 7)}\``));
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
     });
 
@@ -764,6 +774,29 @@ describe('run', () => {
       assert.match(prompt, /src\/app\.ts/);
       assert.match(prompt, /src\/other\.ts/);
       assert.match(String(recorded.updated[0]?.body), /Incremental review/);
+    });
+
+    it('updates the merge base in the marker when no selected files changed', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: { behind_by: 0, files: [] },
+        compare: { behind_by: 0, files: [] },
+      };
+
+      await run(deps(recorded, {}, twoFiles, {}, seed));
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.created.length, 0);
+      assert.equal(recorded.updated.length, 1);
+      assert.match(
+        String(recorded.updated[0]?.body),
+        new RegExp(`:merge-base=${currentMergeBase}`),
+      );
+      assert.doesNotMatch(
+        String(recorded.updated[0]?.body),
+        new RegExp(`:merge-base=${previousMergeBase}`),
+      );
     });
 
     it('falls back to a full review when the merge-base comparison is truncated', async () => {
