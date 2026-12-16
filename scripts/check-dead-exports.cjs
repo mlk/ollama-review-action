@@ -26,6 +26,8 @@ function hasExportModifier(node) {
 }
 
 const files = collectTsFiles(srcDir);
+const tsPath = (filePath) => filePath.replace(/\\/g, '/').toLowerCase();
+const fileSet = new Set(files.map(tsPath));
 const program = ts.createProgram(files, {
   target: ts.ScriptTarget.ES2022,
   module: ts.ModuleKind.CommonJS,
@@ -38,9 +40,28 @@ const checker = program.getTypeChecker();
 
 const exportedDeclarations = [];
 for (const sourceFile of program.getSourceFiles()) {
-  if (sourceFile.isDeclarationFile || !files.includes(sourceFile.fileName)) {
+  if (sourceFile.isDeclarationFile || !fileSet.has(tsPath(sourceFile.fileName))) {
     continue;
   }
+
+  const declarationNameNode = (symbol) => {
+    for (const declaration of symbol.declarations ?? []) {
+      if (
+        (ts.isFunctionDeclaration(declaration) ||
+          ts.isClassDeclaration(declaration) ||
+          ts.isInterfaceDeclaration(declaration) ||
+          ts.isTypeAliasDeclaration(declaration) ||
+          ts.isEnumDeclaration(declaration)) &&
+        declaration.name
+      ) {
+        return declaration.name;
+      }
+      if (ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name)) {
+        return declaration.name;
+      }
+    }
+    return undefined;
+  };
 
   const visit = (node) => {
     let nameNodes = [];
@@ -51,7 +72,9 @@ for (const sourceFile of program.getSourceFiles()) {
       ts.isTypeAliasDeclaration(node) ||
       ts.isEnumDeclaration(node)
     ) {
-      if (hasExportModifier(node) && node.name) {
+      const isDefault =
+        node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword) ?? false;
+      if (hasExportModifier(node) && node.name && !isDefault) {
         nameNodes = [node.name];
       }
     } else if (ts.isVariableStatement(node) && hasExportModifier(node)) {
@@ -65,8 +88,34 @@ for (const sourceFile of program.getSourceFiles()) {
       if (!symbol) {
         continue;
       }
-      exportedDeclarations.push({ symbol, name: nameNode.text, node: nameNode, sourceFile });
+      exportedDeclarations.push({
+        symbol,
+        name: nameNode.text,
+        skipNodes: new Set([nameNode]),
+        sourceFile,
+      });
     }
+
+    if (
+      ts.isExportDeclaration(node) &&
+      node.exportClause &&
+      ts.isNamedExports(node.exportClause)
+    ) {
+      for (const specifier of node.exportClause.elements) {
+        const localSymbol = checker.getExportSpecifierLocalTargetSymbol(specifier);
+        if (!localSymbol) {
+          continue;
+        }
+        const declarationNode = declarationNameNode(localSymbol) ?? specifier.name;
+        exportedDeclarations.push({
+          symbol: localSymbol,
+          name: specifier.name.text,
+          skipNodes: new Set([declarationNode, specifier.name]),
+          sourceFile,
+        });
+      }
+    }
+
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
@@ -89,7 +138,7 @@ for (const entry of exportedDeclarations) {
 
 const used = new Set();
 for (const sourceFile of program.getSourceFiles()) {
-  if (sourceFile.isDeclarationFile || !files.includes(sourceFile.fileName)) {
+  if (sourceFile.isDeclarationFile || !fileSet.has(tsPath(sourceFile.fileName))) {
     continue;
   }
   const visit = (node) => {
@@ -98,7 +147,7 @@ for (const sourceFile of program.getSourceFiles()) {
       if (symbol) {
         const canonical = canonicalSymbol(symbol);
         for (const entry of exportedBySymbol.get(canonical) ?? []) {
-          if (node !== entry.node) {
+          if (!entry.skipNodes.has(node)) {
             used.add(entry);
           }
         }
@@ -113,7 +162,8 @@ const dead = exportedDeclarations.filter((entry) => !used.has(entry));
 if (dead.length > 0) {
   console.error('Found exported symbols with no reference in src/:');
   for (const entry of dead) {
-    const { line } = entry.sourceFile.getLineAndCharacterOfPosition(entry.node.getStart());
+    const declarationNode = [...entry.skipNodes][0];
+    const { line } = entry.sourceFile.getLineAndCharacterOfPosition(declarationNode.getStart());
     const relative = path.relative(root, entry.sourceFile.fileName);
     console.error(`  ${relative}:${line + 1} ${entry.name}`);
   }
