@@ -104,16 +104,6 @@ export function parseSummaryMarker(body: string): SummaryMarker {
   };
 }
 
-/** Parses the marker written by {@link renderSummaryBody}, returning the head SHA that was reviewed, if any. */
-export function parseSummarySha(body: string): string | undefined {
-  return parseSummaryMarker(body).headSha;
-}
-
-/** Parses the marker written by {@link renderSummaryBody}, returning the merge base that was reviewed, if any. */
-export function parseSummaryMergeBase(body: string): string | undefined {
-  return parseSummaryMarker(body).mergeBaseSha;
-}
-
 export interface SummaryBodyOptions {
   /** Head commit this review covers. Recorded in the marker so the next run knows where to start from. */
   headSha?: string;

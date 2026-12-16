@@ -108,7 +108,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
     } catch (error) {
       deps.info(
-        `Could not determine the merge base for this pull request (${(error as Error).message}); the next run will fall back to a full review.`,
+        `Could not determine the merge base for this pull request (${(error as Error).message}); falling back to a full review, and no merge base will be recorded so the next run will too.`,
       );
     }
 

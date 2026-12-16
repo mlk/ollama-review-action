@@ -36015,7 +36015,7 @@ async function run(deps = exports.defaultDeps) {
             currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
         }
         catch (error) {
-            deps.info(`Could not determine the merge base for this pull request (${error.message}); the next run will fall back to a full review.`);
+            deps.info(`Could not determine the merge base for this pull request (${error.message}); falling back to a full review, and no merge base will be recorded so the next run will too.`);
         }
         const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
         if (!previous) {
@@ -37413,8 +37413,6 @@ exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
 exports.parseInlineSeverity = parseInlineSeverity;
 exports.parseSummaryMarker = parseSummaryMarker;
-exports.parseSummarySha = parseSummarySha;
-exports.parseSummaryMergeBase = parseSummaryMergeBase;
 exports.renderSummaryBody = renderSummaryBody;
 exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -37501,14 +37499,6 @@ function parseSummaryMarker(body) {
         ...(headSha ? { headSha } : {}),
         ...(mergeBaseSha ? { mergeBaseSha } : {}),
     };
-}
-/** Parses the marker written by {@link renderSummaryBody}, returning the head SHA that was reviewed, if any. */
-function parseSummarySha(body) {
-    return parseSummaryMarker(body).headSha;
-}
-/** Parses the marker written by {@link renderSummaryBody}, returning the merge base that was reviewed, if any. */
-function parseSummaryMergeBase(body) {
-    return parseSummaryMarker(body).mergeBaseSha;
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];
