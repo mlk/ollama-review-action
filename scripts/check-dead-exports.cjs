@@ -1,6 +1,10 @@
 // Fails when an exported symbol under src/ is not referenced by any other
 // production code under src/. References from tests do not count: an export
-// that only exists for its own test is dead API surface.
+// that only exists for its own test is dead API surface. Import/export
+// specifier names are not usages; only real references in code count.
+//
+// Known limitations: default exports and destructured export bindings
+// (for example `export const { a } = ...`) are not tracked.
 const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
@@ -92,7 +96,6 @@ for (const sourceFile of program.getSourceFiles()) {
         symbol,
         name: nameNode.text,
         skipNodes: new Set([nameNode]),
-        sourceFile,
       });
     }
 
@@ -111,7 +114,6 @@ for (const sourceFile of program.getSourceFiles()) {
           symbol: localSymbol,
           name: specifier.name.text,
           skipNodes: new Set([declarationNode, specifier.name]),
-          sourceFile,
         });
       }
     }
@@ -142,8 +144,21 @@ for (const sourceFile of program.getSourceFiles()) {
     continue;
   }
   const visit = (node) => {
-    if (ts.isIdentifier(node)) {
-      const symbol = checker.getSymbolAtLocation(node);
+    const isSpecifierName =
+      ts.isIdentifier(node) &&
+      node.parent !== undefined &&
+      (ts.isImportSpecifier(node.parent) ||
+        ts.isExportSpecifier(node.parent) ||
+        ts.isImportClause(node.parent) ||
+        ts.isNamespaceImport(node.parent));
+    if (ts.isIdentifier(node) && !isSpecifierName) {
+      const isShorthandName =
+        node.parent !== undefined &&
+        ts.isShorthandPropertyAssignment(node.parent) &&
+        node.parent.name === node;
+      const symbol = isShorthandName
+        ? checker.getShorthandAssignmentValueSymbol(node.parent) ?? checker.getSymbolAtLocation(node)
+        : checker.getSymbolAtLocation(node);
       if (symbol) {
         const canonical = canonicalSymbol(symbol);
         for (const entry of exportedBySymbol.get(canonical) ?? []) {
@@ -161,10 +176,18 @@ for (const sourceFile of program.getSourceFiles()) {
 const dead = exportedDeclarations.filter((entry) => !used.has(entry));
 if (dead.length > 0) {
   console.error('Found exported symbols with no reference in src/:');
+  const seen = new Set();
   for (const entry of dead) {
     const declarationNode = [...entry.skipNodes][0];
-    const { line } = entry.sourceFile.getLineAndCharacterOfPosition(declarationNode.getStart());
-    const relative = path.relative(root, entry.sourceFile.fileName);
+    const declarationFile = declarationNode.getSourceFile();
+    const position = declarationNode.getStart();
+    const key = `${declarationFile.fileName}:${position}:${entry.name}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const { line } = declarationFile.getLineAndCharacterOfPosition(position);
+    const relative = path.relative(root, declarationFile.fileName);
     console.error(`  ${relative}:${line + 1} ${entry.name}`);
   }
   console.error('Remove the dead export or reference it from production code (tests do not count).');
