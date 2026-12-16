@@ -234,8 +234,6 @@ export async function fetchMergeBase(
 export interface MergeBaseCompareResult {
   /** True when the base has not moved, or `previousMergeBase` is an ancestor of `currentMergeBase`. */
   canIncrement: boolean;
-  /** Why incrementing is not safe, when it is not. */
-  reason?: 'rewritten';
 }
 
 /**
@@ -263,7 +261,7 @@ export async function compareMergeBases(
   });
   const behindBy = typeof data.behind_by === 'number' ? data.behind_by : 1;
   if (behindBy !== 0) {
-    return { canIncrement: false, reason: 'rewritten' };
+    return { canIncrement: false };
   }
   return { canIncrement: true };
 }

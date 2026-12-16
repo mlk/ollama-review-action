@@ -398,7 +398,6 @@ describe('compareMergeBases', () => {
     const result = await compareMergeBases(octokit, 'old-base', 'new-base');
 
     assert.equal(result.canIncrement, false);
-    assert.equal(result.reason, 'rewritten');
   });
 
   it('treats a missing behind_by as unsafe', async () => {

@@ -36713,7 +36713,7 @@ async function compareMergeBases(octokit, previousMergeBase, currentMergeBase) {
     });
     const behindBy = typeof data.behind_by === 'number' ? data.behind_by : 1;
     if (behindBy !== 0) {
-        return { canIncrement: false, reason: 'rewritten' };
+        return { canIncrement: false };
     }
     return { canIncrement: true };
 }
