@@ -37215,7 +37215,7 @@ function parseReview(text) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.OUTPUT_SCHEMA = exports.SYSTEM_PROMPT = exports.REVIEW_PROFILES = void 0;
+exports.OUTPUT_SCHEMA = exports.REVIEW_PROFILES = void 0;
 exports.isReviewProfile = isReviewProfile;
 exports.systemPromptFor = systemPromptFor;
 exports.buildUserPrompt = buildUserPrompt;
@@ -37278,7 +37278,6 @@ Respond with JSON only. No prose outside the JSON object.`;
 function systemPromptFor(profile) {
     return `${INTRO}\n\n${FOCUS[profile]}\n\n${RULES}`;
 }
-exports.SYSTEM_PROMPT = systemPromptFor('default');
 exports.OUTPUT_SCHEMA = `{
   "summary": "2-4 sentences assessing the change overall: what it does, whether it looks correct, and the single most important thing to fix.",
   "findings": [

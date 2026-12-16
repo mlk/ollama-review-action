@@ -70,8 +70,6 @@ export function systemPromptFor(profile: ReviewProfile): string {
   return `${INTRO}\n\n${FOCUS[profile]}\n\n${RULES}`;
 }
 
-export const SYSTEM_PROMPT = systemPromptFor('default');
-
 export const OUTPUT_SCHEMA = `{
   "summary": "2-4 sentences assessing the change overall: what it does, whether it looks correct, and the single most important thing to fix.",
   "findings": [
