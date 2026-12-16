@@ -35966,6 +35966,14 @@ exports.defaultDeps = {
         await core_1.summary.addRaw(body).write();
     },
 };
+function addChangedPaths(changedPaths, files) {
+    for (const file of files) {
+        changedPaths.add(file.filename);
+        if (file.previous_filename) {
+            changedPaths.add(file.previous_filename);
+        }
+    }
+}
 function worstSeverity(severities) {
     let worst;
     for (const severity of severities) {
@@ -36022,61 +36030,69 @@ async function run(deps = exports.defaultDeps) {
             deps.info('No previous review found for this pull request - doing a full review.');
         }
         else if (!previous.headSha || !previous.mergeBaseSha) {
-            deps.info(`The previous review marker is missing its ${!previous.headSha ? 'head SHA' : 'merge base'} (written by an older version); falling back to a full review.`);
+            const field = !previous.headSha ? 'head SHA' : 'merge base';
+            deps.info(`The previous review marker is missing its ${field} (no ${field} was recorded - either an older version of the action or a failed lookup); falling back to a full review.`);
         }
         else if (!currentMergeBase) {
             deps.info('Could not determine the merge base for this pull request; falling back to a full review.');
         }
         else {
-            let baseUsable = false;
-            try {
-                const baseCompare = await (0, github_2.compareMergeBases)(octokit, previous.mergeBaseSha, currentMergeBase);
-                if (!baseCompare.canIncrement) {
-                    deps.info(`The base branch moved since the last review (merge base ${shortSha(previous.mergeBaseSha)} is not an ancestor of ${shortSha(currentMergeBase)}; the base was force-pushed, rebased or the pull request was retargeted); falling back to a full review.`);
+            const mergeBaseMoved = previous.mergeBaseSha !== currentMergeBase;
+            const headChanged = previous.headSha !== pullRequest.headSha;
+            let canNarrow = true;
+            const changedPaths = new Set();
+            if (!mergeBaseMoved && !headChanged) {
+                deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
+                applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                return;
+            }
+            if (mergeBaseMoved) {
+                try {
+                    const baseCompare = await (0, github_2.compareCommitsSince)(octokit, previous.mergeBaseSha, currentMergeBase);
+                    if (!baseCompare.canIncrement) {
+                        deps.info(baseCompare.reason === 'truncated'
+                            ? `The comparison between merge bases lists ${baseCompare.files.length} or more files and may be incomplete; falling back to a full review.`
+                            : `The base branch moved since the last review (merge base ${shortSha(previous.mergeBaseSha)} is not an ancestor of ${shortSha(currentMergeBase)}; the base was force-pushed, rebased or the pull request was retargeted); falling back to a full review.`);
+                        canNarrow = false;
+                    }
+                    else {
+                        addChangedPaths(changedPaths, baseCompare.files);
+                    }
                 }
-                else {
-                    baseUsable = true;
+                catch (error) {
+                    deps.info(`Could not compare the previous merge base ${shortSha(previous.mergeBaseSha)} with ${shortSha(currentMergeBase)} (${error.message}); falling back to a full review.`);
+                    canNarrow = false;
                 }
             }
-            catch (error) {
-                deps.info(`Could not compare the previous merge base ${shortSha(previous.mergeBaseSha)} with ${shortSha(currentMergeBase)} (${error.message}); falling back to a full review.`);
-            }
-            if (baseUsable) {
-                if (previous.headSha === pullRequest.headSha) {
-                    deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
-                    applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
-                    return;
-                }
+            if (canNarrow && headChanged) {
                 try {
                     const compare = await (0, github_2.compareCommitsSince)(octokit, previous.headSha, pullRequest.headSha);
                     if (!compare.canIncrement) {
                         deps.info(compare.reason === 'truncated'
                             ? `The comparison lists ${compare.files.length} or more files and may be incomplete; falling back to a full review.`
                             : `The branch history was rewritten since ${shortSha(previous.headSha)} (force-push or rebase); falling back to a full review.`);
+                        canNarrow = false;
                     }
                     else {
-                        const changedPaths = new Set();
-                        for (const file of compare.files) {
-                            changedPaths.add(file.filename);
-                            if (file.previous_filename) {
-                                changedPaths.add(file.previous_filename);
-                            }
-                        }
-                        const narrowed = selected.filter((diff) => changedPaths.has(diff.path) ||
-                            (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
-                        if (narrowed.length === 0) {
-                            deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
-                            applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
-                            return;
-                        }
-                        incrementalSince = previous.headSha;
-                        deps.info(`Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous.headSha)}.`);
-                        reviewed = narrowed;
+                        addChangedPaths(changedPaths, compare.files);
                     }
                 }
                 catch (error) {
                     deps.info(`Could not compare with the previous review at ${shortSha(previous.headSha)} (${error.message}); falling back to a full review.`);
+                    canNarrow = false;
                 }
+            }
+            if (canNarrow) {
+                const narrowed = selected.filter((diff) => changedPaths.has(diff.path) ||
+                    (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
+                if (narrowed.length === 0) {
+                    deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
+                    applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                    return;
+                }
+                incrementalSince = previous.headSha;
+                deps.info(`Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous.headSha)}.`);
+                reviewed = narrowed;
             }
         }
     }
@@ -36532,7 +36548,6 @@ exports.fetchContextFiles = fetchContextFiles;
 exports.fetchChangedFiles = fetchChangedFiles;
 exports.fetchPreviousReviewMarker = fetchPreviousReviewMarker;
 exports.fetchMergeBase = fetchMergeBase;
-exports.compareMergeBases = compareMergeBases;
 exports.compareCommitsSince = compareCommitsSince;
 exports.upsertSummaryComment = upsertSummaryComment;
 exports.replaceInlineComments = replaceInlineComments;
@@ -36692,30 +36707,6 @@ async function fetchMergeBase(octokit, base, head) {
         basehead: `${base}...${head}`,
     });
     return data.merge_base_commit?.sha;
-}
-/**
- * Checks whether the merge base recorded by the previous review is still
- * usable as a baseline. If the base branch was rebased/force-pushed or the PR
- * was retargeted, the old merge base is no longer an ancestor of the new one
- * (`behind_by > 0`), so the incremental baseline cannot be trusted. A base
- * that merely advanced (old merge base is an ancestor of the new one, e.g.
- * `main` was merged into the branch) is still safe to compare from.
- */
-async function compareMergeBases(octokit, previousMergeBase, currentMergeBase) {
-    if (previousMergeBase === currentMergeBase) {
-        return { canIncrement: true };
-    }
-    const { owner, repo } = ownerRepo();
-    const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
-        owner,
-        repo,
-        basehead: `${previousMergeBase}...${currentMergeBase}`,
-    });
-    const behindBy = typeof data.behind_by === 'number' ? data.behind_by : 1;
-    if (behindBy !== 0) {
-        return { canIncrement: false };
-    }
-    return { canIncrement: true };
 }
 /** The compare API returns at most this many files; at the cap the list may be incomplete. */
 exports.COMPARE_FILE_LIMIT = 300;

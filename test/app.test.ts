@@ -32,7 +32,9 @@ interface Seed {
   /** Current merge base returned for the base...head comparison. Defaults to previousMergeBase. */
   mergeBase?: string | null | Error;
   /** Result of comparing the old merge base against the new one. */
-  mergeBaseCompare?: { behind_by?: number } | Error;
+  mergeBaseCompare?:
+    | { behind_by?: number; files?: Array<{ filename: string; previous_filename?: string }> }
+    | Error;
 }
 
 let recorded: Recorded;
@@ -175,7 +177,7 @@ function makeOctokit(
             data: {
               status: behindBy > 0 ? 'diverged' : 'ahead',
               behind_by: behindBy,
-              files: [],
+              files: mergeBaseCompare?.files ?? [],
             },
           };
         },
@@ -716,6 +718,74 @@ describe('run', () => {
       const prompt = recorded.prompts.join('\n');
       assert.match(prompt, /src\/other\.ts/);
       assert.ok(logs.some((line) => /Could not compare the previous merge base/i.test(line)));
+    });
+
+    it('re-reviews files changed between merge bases when the head is unchanged', async () => {
+      const logs: string[] = [];
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase} -->\n## Ollama review\n`,
+          },
+        ],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: { behind_by: 0, files: [{ filename: 'src/other.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { info: (message) => logs.push(message) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/other\.ts/);
+      assert.doesNotMatch(prompt, /src\/app\.ts/);
+      assert.deepEqual(recorded.compareCalls, [
+        'base-sha...sha123',
+        `${previousMergeBase}...${currentMergeBase}`,
+      ]);
+      assert.ok(logs.some((line) => /Incremental review/i.test(line)));
+      const summary = recorded.updated[0];
+      assert.match(String(summary?.body), /Incremental review/);
+      assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
+    });
+
+    it('unions files changed in the merge-base delta and the head delta', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: { behind_by: 0, files: [{ filename: 'src/other.ts' }] },
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(deps(recorded, {}, twoFiles, {}, seed));
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+      assert.match(String(recorded.updated[0]?.body), /Incremental review/);
+    });
+
+    it('falls back to a full review when the merge-base comparison is truncated', async () => {
+      const logs: string[] = [];
+      const seed = {
+        issueComments: [previousSummary],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: {
+          behind_by: 0,
+          files: Array.from({ length: 300 }, (_, index) => ({ filename: `file-${index}.ts` })),
+        },
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { info: (message) => logs.push(message) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+      assert.ok(logs.some((line) => /between merge bases.*incomplete/i.test(line)));
     });
 
     it('falls back to a full review for a legacy marker without a merge base', async () => {

@@ -173,7 +173,8 @@ describe('parseSummaryMarker', () => {
 
   it('reads the head SHA from a legacy marker without a merge base', () => {
     const sha = '0123456789abcdef0123456789abcdef01234567';
-    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, { headSha: sha });
+    // Exact format written by the previous release - do not generate with renderSummaryBody.
+    const body = `${MARKER_SUMMARY}:model=glm-5.3:sha=${sha} -->\ns`;
 
     assert.deepEqual(parseSummaryMarker(body), { headSha: sha });
   });

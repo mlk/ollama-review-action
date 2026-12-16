@@ -3,7 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 
 import * as github from '@actions/github';
 
-import { anchorFindings, compareCommitsSince, compareMergeBases, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
+import { anchorFindings, compareCommitsSince, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
 import { buildFileDiff } from '../src/diff';
 import { Finding } from '../src/types';
 
@@ -355,57 +355,6 @@ describe('fetchMergeBase', () => {
     const result = await fetchMergeBase(octokit, 'base-sha', 'head-sha');
 
     assert.equal(result, undefined);
-  });
-});
-
-describe('compareMergeBases', () => {
-  function octokitWithCompare(response: unknown, calls?: string[]): ReturnType<typeof github.getOctokit> {
-    return {
-      rest: {
-        repos: {
-          compareCommitsWithBasehead: async (params: { basehead: string }) => {
-            calls?.push(params.basehead);
-            return { data: response };
-          },
-        },
-      },
-    } as unknown as ReturnType<typeof github.getOctokit>;
-  }
-
-  it('allows incrementing when the merge base is unchanged', async () => {
-    const calls: string[] = [];
-    const octokit = octokitWithCompare({}, calls);
-
-    const result = await compareMergeBases(octokit, 'same', 'same');
-
-    assert.equal(result.canIncrement, true);
-    assert.equal(calls.length, 0);
-  });
-
-  it('allows incrementing when the old merge base is an ancestor of the new one', async () => {
-    const calls: string[] = [];
-    const octokit = octokitWithCompare({ status: 'ahead', behind_by: 0 }, calls);
-
-    const result = await compareMergeBases(octokit, 'old-base', 'new-base');
-
-    assert.equal(result.canIncrement, true);
-    assert.deepEqual(calls, ['old-base...new-base']);
-  });
-
-  it('reports a rewritten base when the old merge base is not an ancestor', async () => {
-    const octokit = octokitWithCompare({ status: 'diverged', behind_by: 2 });
-
-    const result = await compareMergeBases(octokit, 'old-base', 'new-base');
-
-    assert.equal(result.canIncrement, false);
-  });
-
-  it('treats a missing behind_by as unsafe', async () => {
-    const octokit = octokitWithCompare({ status: 'ahead' });
-
-    const result = await compareMergeBases(octokit, 'old-base', 'new-base');
-
-    assert.equal(result.canIncrement, false);
   });
 });
 

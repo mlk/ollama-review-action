@@ -231,41 +231,6 @@ export async function fetchMergeBase(
   return data.merge_base_commit?.sha;
 }
 
-export interface MergeBaseCompareResult {
-  /** True when the base has not moved, or `previousMergeBase` is an ancestor of `currentMergeBase`. */
-  canIncrement: boolean;
-}
-
-/**
- * Checks whether the merge base recorded by the previous review is still
- * usable as a baseline. If the base branch was rebased/force-pushed or the PR
- * was retargeted, the old merge base is no longer an ancestor of the new one
- * (`behind_by > 0`), so the incremental baseline cannot be trusted. A base
- * that merely advanced (old merge base is an ancestor of the new one, e.g.
- * `main` was merged into the branch) is still safe to compare from.
- */
-export async function compareMergeBases(
-  octokit: ReturnType<typeof getOctokit>,
-  previousMergeBase: string,
-  currentMergeBase: string,
-): Promise<MergeBaseCompareResult> {
-  if (previousMergeBase === currentMergeBase) {
-    return { canIncrement: true };
-  }
-
-  const { owner, repo } = ownerRepo();
-  const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
-    owner,
-    repo,
-    basehead: `${previousMergeBase}...${currentMergeBase}`,
-  });
-  const behindBy = typeof data.behind_by === 'number' ? data.behind_by : 1;
-  if (behindBy !== 0) {
-    return { canIncrement: false };
-  }
-  return { canIncrement: true };
-}
-
 export interface CompareResult {
   /** True when every commit in `baseSha` is contained in `headSha` (history was not rewritten) and the file list is complete. */
   canIncrement: boolean;
