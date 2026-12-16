@@ -151,14 +151,31 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         return;
       }
 
-      if (mergeBaseMoved) {
+      const tryCompare = async (
+        from: string,
+        to: string,
+        describe: string,
+      ): Promise<Awaited<ReturnType<typeof compareCommitsSince>> | undefined> => {
         try {
-          const baseCompare = await compareCommitsSince(
-            octokit,
-            previous.mergeBaseSha,
-            currentMergeBase,
+          return await compareCommitsSince(octokit, from, to);
+        } catch (error) {
+          deps.info(
+            `Could not compare ${describe} ${shortSha(from)} with ${shortSha(
+              to,
+            )} (${(error as Error).message}); falling back to a full review.`,
           );
-          if (!baseCompare.canIncrement) {
+          return undefined;
+        }
+      };
+
+      if (mergeBaseMoved) {
+        const baseCompare = await tryCompare(
+          previous.mergeBaseSha,
+          currentMergeBase,
+          'the previous merge base',
+        );
+        if (!baseCompare || !baseCompare.canIncrement) {
+          if (baseCompare) {
             deps.info(
               baseCompare.reason === 'truncated'
                 ? `The comparison between merge bases lists ${baseCompare.files.length} or more files and may be incomplete; falling back to a full review.`
@@ -168,38 +185,30 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
                     currentMergeBase,
                   )}; the base was force-pushed, rebased or the pull request was retargeted); falling back to a full review.`,
             );
-            canNarrow = false;
-          } else {
-            addChangedPaths(changedPaths, baseCompare.files);
           }
-        } catch (error) {
-          deps.info(
-            `Could not compare the previous merge base ${shortSha(
-              previous.mergeBaseSha,
-            )} with ${shortSha(currentMergeBase)} (${(error as Error).message}); falling back to a full review.`,
-          );
           canNarrow = false;
+        } else {
+          addChangedPaths(changedPaths, baseCompare.files);
         }
       }
 
       if (canNarrow && headChanged) {
-        try {
-          const compare = await compareCommitsSince(octokit, previous.headSha, pullRequest.headSha);
-          if (!compare.canIncrement) {
+        const compare = await tryCompare(
+          previous.headSha,
+          pullRequest.headSha,
+          'the previous review head',
+        );
+        if (!compare || !compare.canIncrement) {
+          if (compare) {
             deps.info(
               compare.reason === 'truncated'
                 ? `The comparison lists ${compare.files.length} or more files and may be incomplete; falling back to a full review.`
                 : `The branch history was rewritten since ${shortSha(previous.headSha)} (force-push or rebase); falling back to a full review.`,
             );
-            canNarrow = false;
-          } else {
-            addChangedPaths(changedPaths, compare.files);
           }
-        } catch (error) {
-          deps.info(
-            `Could not compare with the previous review at ${shortSha(previous.headSha)} (${(error as Error).message}); falling back to a full review.`,
-          );
           canNarrow = false;
+        } else {
+          addChangedPaths(changedPaths, compare.files);
         }
       }
 

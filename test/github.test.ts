@@ -334,11 +334,17 @@ describe('fetchPreviousReviewMarker', () => {
 });
 
 describe('fetchMergeBase', () => {
-  function octokitWithCompare(response: unknown): ReturnType<typeof github.getOctokit> {
+  function octokitWithCompare(
+    response: unknown,
+    calls: Array<Record<string, unknown>> = [],
+  ): ReturnType<typeof github.getOctokit> {
     return {
       rest: {
         repos: {
-          compareCommitsWithBasehead: async () => ({ data: response }),
+          compareCommitsWithBasehead: async (params: Record<string, unknown>) => {
+            calls.push(params);
+            return { data: response };
+          },
         },
       },
     } as unknown as ReturnType<typeof github.getOctokit>;
@@ -346,11 +352,15 @@ describe('fetchMergeBase', () => {
 
   it('returns the merge base commit sha from the compare response', async () => {
     const sha = '0123456789abcdef0123456789abcdef01234567';
-    const octokit = octokitWithCompare({ merge_base_commit: { sha } });
+    const calls: Array<Record<string, unknown>> = [];
+    const octokit = octokitWithCompare({ merge_base_commit: { sha } }, calls);
 
     const result = await fetchMergeBase(octokit, 'base-sha', 'head-sha');
 
     assert.equal(result, sha);
+    assert.deepEqual(calls, [
+      { owner: 'owner', repo: 'repo', basehead: 'base-sha...head-sha' },
+    ]);
   });
 
   it('returns undefined when the compare response has no merge base', async () => {
@@ -359,6 +369,23 @@ describe('fetchMergeBase', () => {
     const result = await fetchMergeBase(octokit, 'base-sha', 'head-sha');
 
     assert.equal(result, undefined);
+  });
+
+  it('propagates compare failures for the caller to log and fall back', async () => {
+    const octokit = {
+      rest: {
+        repos: {
+          compareCommitsWithBasehead: async () => {
+            throw new Error('No common ancestor between the base and head commits');
+          },
+        },
+      },
+    } as unknown as ReturnType<typeof github.getOctokit>;
+
+    await assert.rejects(
+      fetchMergeBase(octokit, 'base-sha', 'head-sha'),
+      /No common ancestor/,
+    );
   });
 });
 

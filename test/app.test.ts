@@ -776,6 +776,58 @@ describe('run', () => {
       assert.match(String(recorded.updated[0]?.body), /Incremental review/);
     });
 
+    it('falls back to a full review when the head was rewritten after the base advanced', async () => {
+      const logs: string[] = [];
+      const seed = {
+        issueComments: [previousSummary],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: { behind_by: 0, files: [{ filename: 'src/other.ts' }] },
+        compare: { behind_by: 2 },
+      };
+
+      await run(
+        deps(recorded, { info: (message) => logs.push(message) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+      assert.deepEqual(recorded.compareCalls, [
+        'base-sha...sha123',
+        `${previousMergeBase}...${currentMergeBase}`,
+        `${previousSha}...sha123`,
+      ]);
+      assert.ok(logs.some((line) => /rewritten/i.test(line) && /full review/i.test(line)));
+    });
+
+    it('falls back to a full review when the head comparison fails after the base advanced', async () => {
+      const logs: string[] = [];
+      const seed = {
+        issueComments: [previousSummary],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: { behind_by: 0, files: [{ filename: 'src/other.ts' }] },
+        compare: new Error('head compare failed'),
+      };
+
+      await run(
+        deps(recorded, { info: (message) => logs.push(message) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+      assert.deepEqual(recorded.compareCalls, [
+        'base-sha...sha123',
+        `${previousMergeBase}...${currentMergeBase}`,
+        `${previousSha}...sha123`,
+      ]);
+      assert.ok(
+        logs.some(
+          (line) => /Could not compare the previous review head/i.test(line) && /full review/i.test(line),
+        ),
+      );
+    });
+
     it('updates the merge base in the marker when no selected files changed', async () => {
       const seed = {
         issueComments: [previousSummary],
