@@ -215,7 +215,7 @@ On a `synchronize` event the action does not blindly re-review the whole pull re
 - If the merge base moved in a way that invalidates the baseline - the old merge base is no longer an ancestor of the new one (the base was force-pushed, rebased, or the pull request was retargeted to an unrelated base) - the action logs why and falls back to a full review. A retarget to a base whose merge base still descends from the old one continues incrementally, re-reviewing files changed in either the merge-base delta or the head delta.
 - A base that only advanced normally (including a merge of the base branch into the pull request) does not trigger a full review; it continues from the previous head, as long as the old merge base is still an ancestor of the new one.
 - The first review on a pull request, a legacy summary marker without a recorded merge base, or a missing previous summary comment is always a full review; the marker then records the merge base going forward.
-- Pushing with no new commits is a no-op: the recorded SHA matches and the action exits without calling the model.
+- Pushing with no new commits is a no-op only if the merge base is also unchanged: the recorded head SHA and merge base match and the action exits without calling the model.
 - Set `incremental: false` to always review the full diff.
 
 Note that the action only runs on pull request events. A base-only change (a base rewrite or retarget with no new push to the head) produces no run of its own; the fallback to a full review happens on the next run that does occur.

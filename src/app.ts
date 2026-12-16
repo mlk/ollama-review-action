@@ -113,16 +113,16 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let reviewed = selected;
   let incrementalSince: string | undefined;
   let currentMergeBase: string | undefined;
-  if (config.incremental) {
-    const base = pullRequest.baseSha || pullRequest.baseRef;
-    try {
-      currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
-    } catch (error) {
-      deps.info(
-        `Could not determine the merge base for this pull request: ${(error as Error).message}`,
-      );
-    }
+  const base = pullRequest.baseSha || pullRequest.baseRef;
+  try {
+    currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
+  } catch (error) {
+    deps.info(
+      `Could not determine the merge base for this pull request: ${(error as Error).message}`,
+    );
+  }
 
+  if (config.incremental) {
     const previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
     if (!previous) {
       deps.info('No previous review found for this pull request - doing a full review.');

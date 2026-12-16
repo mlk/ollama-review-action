@@ -36017,14 +36017,14 @@ async function run(deps = exports.defaultDeps) {
     let reviewed = selected;
     let incrementalSince;
     let currentMergeBase;
+    const base = pullRequest.baseSha || pullRequest.baseRef;
+    try {
+        currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
+    }
+    catch (error) {
+        deps.info(`Could not determine the merge base for this pull request: ${error.message}`);
+    }
     if (config.incremental) {
-        const base = pullRequest.baseSha || pullRequest.baseRef;
-        try {
-            currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
-        }
-        catch (error) {
-            deps.info(`Could not determine the merge base for this pull request: ${error.message}`);
-        }
         const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
         if (!previous) {
             deps.info('No previous review found for this pull request - doing a full review.');

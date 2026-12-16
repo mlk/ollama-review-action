@@ -120,6 +120,22 @@ function octokitWithContent(files: Record<string, string>, failWith?: number): R
   } as unknown as ReturnType<typeof github.getOctokit>;
 }
 
+function octokitWithCompare(
+  response: unknown,
+  calls: Array<Record<string, unknown>> = [],
+): ReturnType<typeof github.getOctokit> {
+  return {
+    rest: {
+      repos: {
+        compareCommitsWithBasehead: async (params: Record<string, unknown>) => {
+          calls.push(params);
+          return { data: response };
+        },
+      },
+    },
+  } as unknown as ReturnType<typeof github.getOctokit>;
+}
+
 describe('fetchContextFiles', () => {
   it('returns the decoded content of each requested file', async () => {
     const octokit = octokitWithContent({ 'AGENTS.md': 'house rules', 'README.md': 'readme body' });
@@ -334,22 +350,6 @@ describe('fetchPreviousReviewMarker', () => {
 });
 
 describe('fetchMergeBase', () => {
-  function octokitWithCompare(
-    response: unknown,
-    calls: Array<Record<string, unknown>> = [],
-  ): ReturnType<typeof github.getOctokit> {
-    return {
-      rest: {
-        repos: {
-          compareCommitsWithBasehead: async (params: Record<string, unknown>) => {
-            calls.push(params);
-            return { data: response };
-          },
-        },
-      },
-    } as unknown as ReturnType<typeof github.getOctokit>;
-  }
-
   it('returns the merge base commit sha from the compare response', async () => {
     const sha = '0123456789abcdef0123456789abcdef01234567';
     const calls: Array<Record<string, unknown>> = [];
@@ -390,16 +390,6 @@ describe('fetchMergeBase', () => {
 });
 
 describe('compareCommitsSince', () => {
-  function octokitWithCompare(response: unknown): ReturnType<typeof github.getOctokit> {
-    return {
-      rest: {
-        repos: {
-          compareCommitsWithBasehead: async () => ({ data: response }),
-        },
-      },
-    } as unknown as ReturnType<typeof github.getOctokit>;
-  }
-
   it('reports incremental as safe when the head contains the base commit', async () => {
     const octokit = octokitWithCompare({
       status: 'ahead',

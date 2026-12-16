@@ -950,9 +950,10 @@ describe('run', () => {
       assert.ok(logs.some((line) => /falling back to a full review/i.test(line)));
     });
 
-    it('does not call compare when the input is disabled', async () => {
+    it('does not narrow when the input is disabled but still records the merge base', async () => {
       const seed = {
         issueComments: [previousSummary],
+        mergeBase: currentMergeBase,
         compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
       };
 
@@ -960,8 +961,10 @@ describe('run', () => {
         deps(recorded, { loadConfig: () => config({ incremental: false }) }, twoFiles, {}, seed),
       );
 
-      assert.equal(recorded.compareCalls.length, 0);
+      assert.deepEqual(recorded.compareCalls, ['base-sha...sha123']);
       assert.match(recorded.prompts.join('\n'), /src\/other\.ts/);
+      const summary = recorded.updated[0];
+      assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {
