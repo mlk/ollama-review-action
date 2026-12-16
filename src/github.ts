@@ -2,7 +2,7 @@ import { info, warning } from '@actions/core';
 import { context, getOctokit } from '@actions/github';
 
 import { buildFileDiff } from './diff';
-import { parseInlineSeverity, parseSummarySha } from './render';
+import { parseInlineSeverity, parseSummaryMarker, SummaryMarker } from './render';
 import { FileDiff, Finding, PullRequestContext, RepoContextFile, Severity } from './types';
 
 export interface ReviewComment {
@@ -197,20 +197,75 @@ async function findStickyComment(
 }
 
 /**
- * Returns the head commit SHA recorded in the sticky summary comment from the
- * previous run, or undefined when there is nothing to compare against (first
- * run, or the marker predates SHA recording).
+ * Returns the head SHA and merge base recorded in the sticky summary comment
+ * from the previous run, or undefined when there is no previous summary
+ * comment. A legacy marker may return an empty object (no head/merge base).
  */
-export async function fetchPreviousReviewSha(
+export async function fetchPreviousReviewMarker(
   octokit: ReturnType<typeof getOctokit>,
   pullNumber: number,
   marker: string,
-): Promise<string | undefined> {
+): Promise<SummaryMarker | undefined> {
   const previous = await findStickyComment(octokit, pullNumber, marker);
   if (!previous?.body) {
     return undefined;
   }
-  return parseSummarySha(previous.body);
+  return parseSummaryMarker(previous.body);
+}
+
+/**
+ * Returns the merge base between `base` and `head` as reported by GitHub,
+ * or undefined when the compare response does not include one.
+ */
+export async function fetchMergeBase(
+  octokit: ReturnType<typeof getOctokit>,
+  base: string,
+  head: string,
+): Promise<string | undefined> {
+  const { owner, repo } = ownerRepo();
+  const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+    owner,
+    repo,
+    basehead: `${base}...${head}`,
+  });
+  return data.merge_base_commit?.sha;
+}
+
+export interface MergeBaseCompareResult {
+  /** True when the base has not moved, or `previousMergeBase` is an ancestor of `currentMergeBase`. */
+  canIncrement: boolean;
+  /** Why incrementing is not safe, when it is not. */
+  reason?: 'rewritten';
+}
+
+/**
+ * Checks whether the merge base recorded by the previous review is still
+ * usable as a baseline. If the base branch was rebased/force-pushed or the PR
+ * was retargeted, the old merge base is no longer an ancestor of the new one
+ * (`behind_by > 0`), so the incremental baseline cannot be trusted. A base
+ * that merely advanced (old merge base is an ancestor of the new one, e.g.
+ * `main` was merged into the branch) is still safe to compare from.
+ */
+export async function compareMergeBases(
+  octokit: ReturnType<typeof getOctokit>,
+  previousMergeBase: string,
+  currentMergeBase: string,
+): Promise<MergeBaseCompareResult> {
+  if (previousMergeBase === currentMergeBase) {
+    return { canIncrement: true };
+  }
+
+  const { owner, repo } = ownerRepo();
+  const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+    owner,
+    repo,
+    basehead: `${previousMergeBase}...${currentMergeBase}`,
+  });
+  const behindBy = typeof data.behind_by === 'number' ? data.behind_by : 1;
+  if (behindBy !== 0) {
+    return { canIncrement: false, reason: 'rewritten' };
+  }
+  return { canIncrement: true };
 }
 
 export interface CompareResult {

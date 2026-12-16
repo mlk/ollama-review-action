@@ -36008,46 +36008,75 @@ async function run(deps = exports.defaultDeps) {
     const shortSha = (sha) => sha.slice(0, 7);
     let reviewed = selected;
     let incrementalSince;
+    let currentMergeBase;
     if (config.incremental) {
-        const previous = await (0, github_2.fetchPreviousReviewSha)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
+        const base = pullRequest.baseSha || pullRequest.baseRef;
+        try {
+            currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
+        }
+        catch (error) {
+            deps.info(`Could not determine the merge base for this pull request (${error.message}); the next run will fall back to a full review.`);
+        }
+        const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
         if (!previous) {
             deps.info('No previous review found for this pull request - doing a full review.');
         }
-        else if (previous === pullRequest.headSha) {
-            deps.info(`The head commit has not changed since the last review (${shortSha(previous)}); nothing to do.`);
-            applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
-            return;
+        else if (!previous.headSha || !previous.mergeBaseSha) {
+            deps.info(`The previous review marker is missing its ${!previous.headSha ? 'head SHA' : 'merge base'} (written by an older version); falling back to a full review.`);
+        }
+        else if (!currentMergeBase) {
+            deps.info('Could not determine the merge base for this pull request; falling back to a full review.');
         }
         else {
+            let baseUsable = false;
             try {
-                const compare = await (0, github_2.compareCommitsSince)(octokit, previous, pullRequest.headSha);
-                if (!compare.canIncrement) {
-                    deps.info(compare.reason === 'truncated'
-                        ? `The comparison lists ${compare.files.length} or more files and may be incomplete; falling back to a full review.`
-                        : `The branch history was rewritten since ${shortSha(previous)} (force-push or rebase); falling back to a full review.`);
+                const baseCompare = await (0, github_2.compareMergeBases)(octokit, previous.mergeBaseSha, currentMergeBase);
+                if (!baseCompare.canIncrement) {
+                    deps.info(`The base branch moved since the last review (merge base ${shortSha(previous.mergeBaseSha)} is not an ancestor of ${shortSha(currentMergeBase)}; the base was force-pushed, rebased or the pull request was retargeted); falling back to a full review.`);
                 }
                 else {
-                    const changedPaths = new Set();
-                    for (const file of compare.files) {
-                        changedPaths.add(file.filename);
-                        if (file.previous_filename) {
-                            changedPaths.add(file.previous_filename);
-                        }
-                    }
-                    const narrowed = selected.filter((diff) => changedPaths.has(diff.path) ||
-                        (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
-                    if (narrowed.length === 0) {
-                        deps.info(`No reviewed files changed since the last review (${shortSha(previous)}); leaving the existing review in place.`);
-                        applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
-                        return;
-                    }
-                    incrementalSince = previous;
-                    deps.info(`Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous)}.`);
-                    reviewed = narrowed;
+                    baseUsable = true;
                 }
             }
             catch (error) {
-                deps.info(`Could not compare with the previous review at ${shortSha(previous)} (${error.message}); falling back to a full review.`);
+                deps.info(`Could not compare the previous merge base ${shortSha(previous.mergeBaseSha)} with ${shortSha(currentMergeBase)} (${error.message}); falling back to a full review.`);
+            }
+            if (baseUsable) {
+                if (previous.headSha === pullRequest.headSha) {
+                    deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
+                    applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                    return;
+                }
+                try {
+                    const compare = await (0, github_2.compareCommitsSince)(octokit, previous.headSha, pullRequest.headSha);
+                    if (!compare.canIncrement) {
+                        deps.info(compare.reason === 'truncated'
+                            ? `The comparison lists ${compare.files.length} or more files and may be incomplete; falling back to a full review.`
+                            : `The branch history was rewritten since ${shortSha(previous.headSha)} (force-push or rebase); falling back to a full review.`);
+                    }
+                    else {
+                        const changedPaths = new Set();
+                        for (const file of compare.files) {
+                            changedPaths.add(file.filename);
+                            if (file.previous_filename) {
+                                changedPaths.add(file.previous_filename);
+                            }
+                        }
+                        const narrowed = selected.filter((diff) => changedPaths.has(diff.path) ||
+                            (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
+                        if (narrowed.length === 0) {
+                            deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
+                            applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                            return;
+                        }
+                        incrementalSince = previous.headSha;
+                        deps.info(`Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous.headSha)}.`);
+                        reviewed = narrowed;
+                    }
+                }
+                catch (error) {
+                    deps.info(`Could not compare with the previous review at ${shortSha(previous.headSha)} (${error.message}); falling back to a full review.`);
+                }
             }
         }
     }
@@ -36107,6 +36136,7 @@ async function run(deps = exports.defaultDeps) {
     deps.info(`${anchored.length} anchored finding(s), ${unanchored.length} unanchored.`);
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, unanchored, sawUsage ? totalUsage : undefined, {
         headSha: pullRequest.headSha || undefined,
+        mergeBaseSha: currentMergeBase,
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -36500,7 +36530,9 @@ exports.COMPARE_FILE_LIMIT = void 0;
 exports.getPullRequestContext = getPullRequestContext;
 exports.fetchContextFiles = fetchContextFiles;
 exports.fetchChangedFiles = fetchChangedFiles;
-exports.fetchPreviousReviewSha = fetchPreviousReviewSha;
+exports.fetchPreviousReviewMarker = fetchPreviousReviewMarker;
+exports.fetchMergeBase = fetchMergeBase;
+exports.compareMergeBases = compareMergeBases;
 exports.compareCommitsSince = compareCommitsSince;
 exports.upsertSummaryComment = upsertSummaryComment;
 exports.replaceInlineComments = replaceInlineComments;
@@ -36637,16 +36669,53 @@ async function findStickyComment(octokit, pullNumber, marker) {
         .pop();
 }
 /**
- * Returns the head commit SHA recorded in the sticky summary comment from the
- * previous run, or undefined when there is nothing to compare against (first
- * run, or the marker predates SHA recording).
+ * Returns the head SHA and merge base recorded in the sticky summary comment
+ * from the previous run, or undefined when there is no previous summary
+ * comment. A legacy marker may return an empty object (no head/merge base).
  */
-async function fetchPreviousReviewSha(octokit, pullNumber, marker) {
+async function fetchPreviousReviewMarker(octokit, pullNumber, marker) {
     const previous = await findStickyComment(octokit, pullNumber, marker);
     if (!previous?.body) {
         return undefined;
     }
-    return (0, render_1.parseSummarySha)(previous.body);
+    return (0, render_1.parseSummaryMarker)(previous.body);
+}
+/**
+ * Returns the merge base between `base` and `head` as reported by GitHub,
+ * or undefined when the compare response does not include one.
+ */
+async function fetchMergeBase(octokit, base, head) {
+    const { owner, repo } = ownerRepo();
+    const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+        owner,
+        repo,
+        basehead: `${base}...${head}`,
+    });
+    return data.merge_base_commit?.sha;
+}
+/**
+ * Checks whether the merge base recorded by the previous review is still
+ * usable as a baseline. If the base branch was rebased/force-pushed or the PR
+ * was retargeted, the old merge base is no longer an ancestor of the new one
+ * (`behind_by > 0`), so the incremental baseline cannot be trusted. A base
+ * that merely advanced (old merge base is an ancestor of the new one, e.g.
+ * `main` was merged into the branch) is still safe to compare from.
+ */
+async function compareMergeBases(octokit, previousMergeBase, currentMergeBase) {
+    if (previousMergeBase === currentMergeBase) {
+        return { canIncrement: true };
+    }
+    const { owner, repo } = ownerRepo();
+    const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+        owner,
+        repo,
+        basehead: `${previousMergeBase}...${currentMergeBase}`,
+    });
+    const behindBy = typeof data.behind_by === 'number' ? data.behind_by : 1;
+    if (behindBy !== 0) {
+        return { canIncrement: false, reason: 'rewritten' };
+    }
+    return { canIncrement: true };
 }
 /** The compare API returns at most this many files; at the cap the list may be incomplete. */
 exports.COMPARE_FILE_LIMIT = 300;
@@ -37343,7 +37412,9 @@ exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
 exports.parseInlineSeverity = parseInlineSeverity;
+exports.parseSummaryMarker = parseSummaryMarker;
 exports.parseSummarySha = parseSummarySha;
+exports.parseSummaryMergeBase = parseSummaryMergeBase;
 exports.renderSummaryBody = renderSummaryBody;
 exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -37418,18 +37489,34 @@ function parseInlineSeverity(body) {
     const header = HEADER_SEVERITY_RE.exec(body);
     return header?.[1];
 }
-/** Parses the marker written by {@link renderSummaryBody}, returning the head SHA that was reviewed, if any. */
-function parseSummarySha(body) {
+/** Parses the marker written by {@link renderSummaryBody}. */
+function parseSummaryMarker(body) {
     const marker = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`).exec(body);
     if (!marker) {
-        return undefined;
+        return {};
     }
-    const sha = /:sha=([^\s>]{6,64})/i.exec(marker[0]);
-    return sha?.[1];
+    const headSha = /:sha=([^\s>:]{6,64})/i.exec(marker[0])?.[1];
+    const mergeBaseSha = /:merge-base=([^\s>:]{6,64})/i.exec(marker[0])?.[1];
+    return {
+        ...(headSha ? { headSha } : {}),
+        ...(mergeBaseSha ? { mergeBaseSha } : {}),
+    };
+}
+/** Parses the marker written by {@link renderSummaryBody}, returning the head SHA that was reviewed, if any. */
+function parseSummarySha(body) {
+    return parseSummaryMarker(body).headSha;
+}
+/** Parses the marker written by {@link renderSummaryBody}, returning the merge base that was reviewed, if any. */
+function parseSummaryMergeBase(body) {
+    return parseSummaryMarker(body).mergeBaseSha;
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];
-    const marker = options.headSha ? `:model=${model}:sha=${options.headSha}` : `:model=${model}`;
+    const marker = [
+        `:model=${model}`,
+        options.headSha ? `:sha=${options.headSha}` : '',
+        options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
+    ].join('');
     lines.push(`${exports.MARKER_SUMMARY}${marker} -->`);
     lines.push('');
     lines.push('## Ollama review');

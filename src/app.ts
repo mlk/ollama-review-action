@@ -6,10 +6,12 @@ import { chunkDiffs, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
   compareCommitsSince,
+  compareMergeBases,
   fetchCarriedInlineSeverities,
   fetchChangedFiles,
   fetchContextFiles,
-  fetchPreviousReviewSha,
+  fetchMergeBase,
+  fetchPreviousReviewMarker,
   getPullRequestContext,
   replaceInlineComments,
   upsertSummaryComment,
@@ -99,59 +101,109 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const shortSha = (sha: string): string => sha.slice(0, 7);
   let reviewed = selected;
   let incrementalSince: string | undefined;
+  let currentMergeBase: string | undefined;
   if (config.incremental) {
-    const previous = await fetchPreviousReviewSha(octokit, pullRequest.number, MARKER_SUMMARY);
+    const base = pullRequest.baseSha || pullRequest.baseRef;
+    try {
+      currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
+    } catch (error) {
+      deps.info(
+        `Could not determine the merge base for this pull request (${(error as Error).message}); the next run will fall back to a full review.`,
+      );
+    }
+
+    const previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
     if (!previous) {
       deps.info('No previous review found for this pull request - doing a full review.');
-    } else if (previous === pullRequest.headSha) {
+    } else if (!previous.headSha || !previous.mergeBaseSha) {
       deps.info(
-        `The head commit has not changed since the last review (${shortSha(previous)}); nothing to do.`,
+        `The previous review marker is missing its ${
+          !previous.headSha ? 'head SHA' : 'merge base'
+        } (written by an older version); falling back to a full review.`,
       );
-      applyFailGate(
-        await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+    } else if (!currentMergeBase) {
+      deps.info(
+        'Could not determine the merge base for this pull request; falling back to a full review.',
       );
-      return;
     } else {
+      let baseUsable = false;
       try {
-        const compare = await compareCommitsSince(octokit, previous, pullRequest.headSha);
-        if (!compare.canIncrement) {
+        const baseCompare = await compareMergeBases(
+          octokit,
+          previous.mergeBaseSha,
+          currentMergeBase,
+        );
+        if (!baseCompare.canIncrement) {
           deps.info(
-            compare.reason === 'truncated'
-              ? `The comparison lists ${compare.files.length} or more files and may be incomplete; falling back to a full review.`
-              : `The branch history was rewritten since ${shortSha(previous)} (force-push or rebase); falling back to a full review.`,
+            `The base branch moved since the last review (merge base ${shortSha(
+              previous.mergeBaseSha,
+            )} is not an ancestor of ${shortSha(
+              currentMergeBase,
+            )}; the base was force-pushed, rebased or the pull request was retargeted); falling back to a full review.`,
           );
         } else {
-          const changedPaths = new Set<string>();
-          for (const file of compare.files) {
-            changedPaths.add(file.filename);
-            if (file.previous_filename) {
-              changedPaths.add(file.previous_filename);
-            }
-          }
-          const narrowed = selected.filter(
-            (diff) =>
-              changedPaths.has(diff.path) ||
-              (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)),
-          );
-          if (narrowed.length === 0) {
-            deps.info(
-              `No reviewed files changed since the last review (${shortSha(previous)}); leaving the existing review in place.`,
-            );
-            applyFailGate(
-              await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-            );
-            return;
-          }
-          incrementalSince = previous;
-          deps.info(
-            `Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous)}.`,
-          );
-          reviewed = narrowed;
+          baseUsable = true;
         }
       } catch (error) {
         deps.info(
-          `Could not compare with the previous review at ${shortSha(previous)} (${(error as Error).message}); falling back to a full review.`,
+          `Could not compare the previous merge base ${shortSha(
+            previous.mergeBaseSha,
+          )} with ${shortSha(currentMergeBase)} (${(error as Error).message}); falling back to a full review.`,
         );
+      }
+
+      if (baseUsable) {
+        if (previous.headSha === pullRequest.headSha) {
+          deps.info(
+            `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
+          );
+          applyFailGate(
+            await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+          );
+          return;
+        }
+
+        try {
+          const compare = await compareCommitsSince(octokit, previous.headSha, pullRequest.headSha);
+          if (!compare.canIncrement) {
+            deps.info(
+              compare.reason === 'truncated'
+                ? `The comparison lists ${compare.files.length} or more files and may be incomplete; falling back to a full review.`
+                : `The branch history was rewritten since ${shortSha(previous.headSha)} (force-push or rebase); falling back to a full review.`,
+            );
+          } else {
+            const changedPaths = new Set<string>();
+            for (const file of compare.files) {
+              changedPaths.add(file.filename);
+              if (file.previous_filename) {
+                changedPaths.add(file.previous_filename);
+              }
+            }
+            const narrowed = selected.filter(
+              (diff) =>
+                changedPaths.has(diff.path) ||
+                (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)),
+            );
+            if (narrowed.length === 0) {
+              deps.info(
+                `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
+              );
+              applyFailGate(
+                await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+              );
+              return;
+            }
+            incrementalSince = previous.headSha;
+            deps.info(
+              `Incremental review: re-reviewing ${narrowed.length} of ${selected.length} file(s) that changed since ${shortSha(previous.headSha)}.`,
+            );
+            reviewed = narrowed;
+          }
+        } catch (error) {
+          deps.info(
+            `Could not compare with the previous review at ${shortSha(previous.headSha)} (${(error as Error).message}); falling back to a full review.`,
+          );
+        }
       }
     }
   }
@@ -246,6 +298,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     sawUsage ? totalUsage : undefined,
     {
       headSha: pullRequest.headSha || undefined,
+      mergeBaseSha: currentMergeBase,
       ...(incrementalSince
         ? { incremental: { since: incrementalSince, files: reviewed.length } }
         : {}),

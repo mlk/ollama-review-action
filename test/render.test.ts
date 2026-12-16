@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummarySha, renderFindingBody, renderSummaryBody, severityEmoji } from '../src/render';
+import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummaryMarker, parseSummaryMergeBase, parseSummarySha, renderFindingBody, renderSummaryBody, severityEmoji } from '../src/render';
 import { Finding } from '../src/types';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -139,6 +139,17 @@ describe('renderSummaryBody', () => {
     assert.ok(body.includes(`${MARKER_SUMMARY}:model=glm-5.3:sha=abc1234def -->`));
   });
 
+  it('records the merge base SHA in the marker when given one', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      mergeBaseSha: 'fed4321cafe',
+    });
+
+    assert.ok(
+      body.includes(`${MARKER_SUMMARY}:model=glm-5.3:sha=abc1234def:merge-base=fed4321cafe -->`),
+    );
+  });
+
   it('adds an incremental note when only some files were reviewed', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
       headSha: 'abc1234def',
@@ -167,6 +178,28 @@ describe('parseSummarySha', () => {
 
   it('returns undefined when there is no marker at all', () => {
     assert.equal(parseSummarySha('just a comment'), undefined);
+  });
+});
+
+describe('parseSummaryMergeBase', () => {
+  it('reads the merge base back out of a marker written by renderSummaryBody', () => {
+    const mergeBase = '0123456789abcdef0123456789abcdef01234567';
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: mergeBase,
+    });
+
+    assert.equal(parseSummaryMergeBase(body), mergeBase);
+  });
+
+  it('returns undefined for a legacy marker without a merge base', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, { headSha: 'abcdef1' });
+
+    assert.equal(parseSummaryMergeBase(body), undefined);
+  });
+
+  it('returns no fields when there is no marker at all', () => {
+    assert.deepEqual(parseSummaryMarker('just a comment'), {});
   });
 });
 
