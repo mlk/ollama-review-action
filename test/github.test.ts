@@ -3,7 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 
 import * as github from '@actions/github';
 
-import { anchorFindings, compareCommitsSince, fetchChangedFiles, fetchContextFiles, fetchPreviousReviewSha, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
+import { anchorFindings, compareCommitsSince, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
 import { buildFileDiff } from '../src/diff';
 import { Finding } from '../src/types';
 
@@ -114,6 +114,22 @@ function octokitWithContent(files: Record<string, string>, failWith?: number): R
               content: Buffer.from(content, 'utf8').toString('base64'),
             },
           };
+        },
+      },
+    },
+  } as unknown as ReturnType<typeof github.getOctokit>;
+}
+
+function octokitWithCompare(
+  response: unknown,
+  calls: Array<Record<string, unknown>> = [],
+): ReturnType<typeof github.getOctokit> {
+  return {
+    rest: {
+      repos: {
+        compareCommitsWithBasehead: async (params: Record<string, unknown>) => {
+          calls.push(params);
+          return { data: response };
         },
       },
     },
@@ -263,62 +279,117 @@ describe('fetchChangedFiles', () => {
   });
 });
 
-describe('fetchPreviousReviewSha', () => {
+describe('fetchPreviousReviewMarker', () => {
   const sha = '0123456789abcdef0123456789abcdef01234567';
+  const mergeBase = 'fedcba9876543210fedcba9876543210fedcba98';
+  const marker = '<!-- ollama-review-action:summary';
 
-  it('returns the sha recorded in the summary comment marker', async () => {
+  it('returns the head sha and merge base recorded in the summary comment marker', async () => {
     const state = emptyState();
     state.issueComments = [
-      { id: 55, body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=${sha} -->\nbody`, user: { login: 'bot' } },
+      {
+        id: 55,
+        body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=${sha}:merge-base=${mergeBase} -->\nbody`,
+        user: { login: 'bot' },
+      },
     ];
 
-    const result = await fetchPreviousReviewSha(createOctokit(state), 1, '<!-- ollama-review-action:summary');
+    const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
-    assert.equal(result, sha);
+    assert.deepEqual(result, {
+      headSha: sha,
+      mergeBaseSha: mergeBase,
+      body: state.issueComments[0]?.body,
+    });
+  });
+
+  it('returns the head sha when the marker is a legacy marker without a merge base', async () => {
+    const state = emptyState();
+    state.issueComments = [
+      {
+        id: 55,
+        body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=${sha} -->\nbody`,
+        user: { login: 'bot' },
+      },
+    ];
+
+    const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
+
+    assert.deepEqual(result, { headSha: sha, body: state.issueComments[0]?.body });
   });
 
   it('returns undefined when there is no summary comment', async () => {
     const state = emptyState();
 
-    const result = await fetchPreviousReviewSha(createOctokit(state), 1, '<!-- ollama-review-action:summary');
+    const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
     assert.equal(result, undefined);
   });
 
-  it('returns undefined when the marker has no sha (written before sha recording)', async () => {
+  it('returns an empty marker object for an older summary without sha', async () => {
     const state = emptyState();
     state.issueComments = [
       { id: 55, body: '<!-- ollama-review-action:summary:model=glm-5.3 -->\nbody', user: { login: 'bot' } },
     ];
 
-    const result = await fetchPreviousReviewSha(createOctokit(state), 1, '<!-- ollama-review-action:summary');
+    const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
-    assert.equal(result, undefined);
+    assert.deepEqual(result, { body: state.issueComments[0]?.body });
   });
 
   it('ignores a summary comment written by somebody else', async () => {
     const state = emptyState();
     state.issueComments = [
-      { id: 55, body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=${sha} -->`, user: { login: 'someone-else' } },
+      { id: 55, body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=${sha}:merge-base=${mergeBase} -->`, user: { login: 'someone-else' } },
     ];
 
-    const result = await fetchPreviousReviewSha(createOctokit(state), 1, '<!-- ollama-review-action:summary');
+    const result = await fetchPreviousReviewMarker(createOctokit(state), 1, marker);
 
     assert.equal(result, undefined);
   });
 });
 
-describe('compareCommitsSince', () => {
-  function octokitWithCompare(response: unknown): ReturnType<typeof github.getOctokit> {
-    return {
+describe('fetchMergeBase', () => {
+  it('returns the merge base commit sha from the compare response', async () => {
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: Array<Record<string, unknown>> = [];
+    const octokit = octokitWithCompare({ merge_base_commit: { sha } }, calls);
+
+    const result = await fetchMergeBase(octokit, 'base-sha', 'head-sha');
+
+    assert.equal(result, sha);
+    assert.deepEqual(calls, [
+      { owner: 'owner', repo: 'repo', basehead: 'base-sha...head-sha' },
+    ]);
+  });
+
+  it('returns undefined when the compare response has no merge base', async () => {
+    const octokit = octokitWithCompare({});
+
+    const result = await fetchMergeBase(octokit, 'base-sha', 'head-sha');
+
+    assert.equal(result, undefined);
+  });
+
+  it('propagates compare failures for the caller to log and fall back', async () => {
+    const octokit = {
       rest: {
         repos: {
-          compareCommitsWithBasehead: async () => ({ data: response }),
+          compareCommitsWithBasehead: async () => {
+            throw new Error('No common ancestor between the base and head commits');
+          },
         },
       },
     } as unknown as ReturnType<typeof github.getOctokit>;
-  }
 
+    await assert.rejects(
+      fetchMergeBase(octokit, 'base-sha', 'head-sha'),
+      /No common ancestor/,
+    );
+  });
+});
+
+describe('compareCommitsSince', () => {
   it('reports incremental as safe when the head contains the base commit', async () => {
     const octokit = octokitWithCompare({
       status: 'ahead',

@@ -83,19 +83,49 @@ export function parseInlineSeverity(body: string): Severity | undefined {
   return header?.[1] as Severity | undefined;
 }
 
-/** Parses the marker written by {@link renderSummaryBody}, returning the head SHA that was reviewed, if any. */
-export function parseSummarySha(body: string): string | undefined {
-  const marker = new RegExp(`${MARKER_SUMMARY}[^>]*-->`).exec(body);
+const SUMMARY_MARKER_RE = new RegExp(`${MARKER_SUMMARY}[^>]*-->`);
+const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
+const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
+const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
+
+export interface SummaryMarker {
+  /** Head commit the previous review covered, if recorded. */
+  headSha?: string;
+  /** Merge base between the base branch and that head, if recorded. */
+  mergeBaseSha?: string;
+}
+
+/** Parses the marker written by {@link renderSummaryBody}. */
+export function parseSummaryMarker(body: string): SummaryMarker {
+  const marker = SUMMARY_MARKER_RE.exec(body);
   if (!marker) {
-    return undefined;
+    return {};
   }
-  const sha = /:sha=([^\s>]{6,64})/i.exec(marker[0]);
-  return sha?.[1];
+  const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
+  const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
+  return {
+    ...(headSha ? { headSha } : {}),
+    ...(mergeBaseSha ? { mergeBaseSha } : {}),
+  };
+}
+
+/** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
+export function replaceSummaryMarkerMergeBase(body: string, mergeBaseSha: string): string {
+  const marker = SUMMARY_MARKER_RE.exec(body);
+  if (!marker) {
+    return body;
+  }
+  const updated = MERGE_BASE_REPLACE_RE.test(marker[0])
+    ? marker[0].replace(MERGE_BASE_REPLACE_RE, `:merge-base=${mergeBaseSha}`)
+    : marker[0].replace(/\s*-->$/, `:merge-base=${mergeBaseSha} -->`);
+  return body.slice(0, marker.index) + updated + body.slice(marker.index + marker[0].length);
 }
 
 export interface SummaryBodyOptions {
   /** Head commit this review covers. Recorded in the marker so the next run knows where to start from. */
   headSha?: string;
+  /** Merge base of the comparison this review covers. Recorded so base rewrites/retargets are detected. */
+  mergeBaseSha?: string;
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
 }
@@ -110,7 +140,11 @@ export function renderSummaryBody(
 ): string {
   const lines: string[] = [];
 
-  const marker = options.headSha ? `:model=${model}:sha=${options.headSha}` : `:model=${model}`;
+  const marker = [
+    `:model=${model}`,
+    options.headSha ? `:sha=${options.headSha}` : '',
+    options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
+  ].join('');
   lines.push(`${MARKER_SUMMARY}${marker} -->`);
   lines.push('');
   lines.push('## Ollama review');

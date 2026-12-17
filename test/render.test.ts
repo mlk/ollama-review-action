@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummarySha, renderFindingBody, renderSummaryBody, severityEmoji } from '../src/render';
+import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummaryMarker, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, severityEmoji } from '../src/render';
 import { Finding } from '../src/types';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -139,6 +139,17 @@ describe('renderSummaryBody', () => {
     assert.ok(body.includes(`${MARKER_SUMMARY}:model=glm-5.3:sha=abc1234def -->`));
   });
 
+  it('records the merge base SHA in the marker when given one', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      mergeBaseSha: 'fed4321cafe',
+    });
+
+    assert.ok(
+      body.includes(`${MARKER_SUMMARY}:model=glm-5.3:sha=abc1234def:merge-base=fed4321cafe -->`),
+    );
+  });
+
   it('adds an incremental note when only some files were reviewed', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
       headSha: 'abc1234def',
@@ -151,22 +162,62 @@ describe('renderSummaryBody', () => {
   });
 });
 
-describe('parseSummarySha', () => {
-  it('reads the SHA back out of a marker written by renderSummaryBody', () => {
-    const sha = '0123456789abcdef0123456789abcdef01234567';
-    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, { headSha: sha });
+describe('parseSummaryMarker', () => {
+  it('reads the head SHA and merge base back out of a marker written by renderSummaryBody', () => {
+    const headSha = 'abcdef0123456789abcdef0123456789abcdef01';
+    const mergeBaseSha = '0123456789abcdef0123456789abcdef01234567';
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, { headSha, mergeBaseSha });
 
-    assert.equal(parseSummarySha(body), sha);
+    assert.deepEqual(parseSummaryMarker(body), { headSha, mergeBaseSha });
   });
 
-  it('returns undefined for a marker without a SHA', () => {
+  it('reads the head SHA from a legacy marker without a merge base', () => {
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    // Exact format written by the previous release - do not generate with renderSummaryBody.
+    const body = `${MARKER_SUMMARY}:model=glm-5.3:sha=${sha} -->\ns`;
+
+    assert.deepEqual(parseSummaryMarker(body), { headSha: sha });
+  });
+
+  it('returns no fields for a marker without a SHA', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], []);
 
-    assert.equal(parseSummarySha(body), undefined);
+    assert.deepEqual(parseSummaryMarker(body), {});
   });
 
-  it('returns undefined when there is no marker at all', () => {
-    assert.equal(parseSummarySha('just a comment'), undefined);
+  it('returns no fields when there is no marker at all', () => {
+    assert.deepEqual(parseSummaryMarker('just a comment'), {});
+  });
+});
+
+describe('replaceSummaryMarkerMergeBase', () => {
+  it('replaces an existing merge base in the marker', () => {
+    const body = renderSummaryBody('glm-5.3', 'summary text', [], [], undefined, {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: '1111111111111111111111111111111111111111',
+    });
+
+    const updated = replaceSummaryMarkerMergeBase(body, '2222222222222222222222222222222222222222');
+
+    assert.deepEqual(parseSummaryMarker(updated), {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: '2222222222222222222222222222222222222222',
+    });
+    assert.match(updated, /summary text/);
+  });
+
+  it('appends a merge base when the marker does not have one', () => {
+    // Exact format written by the previous release - do not generate with renderSummaryBody.
+    const body = `${MARKER_SUMMARY}:model=glm-5.3:sha=abcdef0123456789abcdef0123456789abcdef01 -->\nsummary text`;
+
+    const updated = replaceSummaryMarkerMergeBase(body, '2222222222222222222222222222222222222222');
+
+    assert.equal(parseSummaryMarker(updated).mergeBaseSha, '2222222222222222222222222222222222222222');
+    assert.match(updated, /summary text/);
+  });
+
+  it('leaves a body without a marker unchanged', () => {
+    assert.equal(replaceSummaryMarkerMergeBase('just a comment', 'abc'), 'just a comment');
   });
 });
 

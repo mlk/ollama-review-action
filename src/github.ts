@@ -2,7 +2,7 @@ import { info, warning } from '@actions/core';
 import { context, getOctokit } from '@actions/github';
 
 import { buildFileDiff } from './diff';
-import { parseInlineSeverity, parseSummarySha } from './render';
+import { parseInlineSeverity, parseSummaryMarker, SummaryMarker } from './render';
 import { FileDiff, Finding, PullRequestContext, RepoContextFile, Severity } from './types';
 
 export interface ReviewComment {
@@ -196,21 +196,45 @@ async function findStickyComment(
     .pop();
 }
 
+export interface PreviousReviewMarker extends SummaryMarker {
+  /** Body of the sticky summary comment, so callers can edit the marker in place. */
+  body: string;
+}
+
 /**
- * Returns the head commit SHA recorded in the sticky summary comment from the
- * previous run, or undefined when there is nothing to compare against (first
- * run, or the marker predates SHA recording).
+ * Returns the head SHA and merge base recorded in the sticky summary comment
+ * from the previous run, along with the comment body, or undefined when there
+ * is no previous summary comment. A legacy marker may return an empty object
+ * (no head/merge base).
  */
-export async function fetchPreviousReviewSha(
+export async function fetchPreviousReviewMarker(
   octokit: ReturnType<typeof getOctokit>,
   pullNumber: number,
   marker: string,
-): Promise<string | undefined> {
+): Promise<PreviousReviewMarker | undefined> {
   const previous = await findStickyComment(octokit, pullNumber, marker);
   if (!previous?.body) {
     return undefined;
   }
-  return parseSummarySha(previous.body);
+  return { ...parseSummaryMarker(previous.body), body: previous.body };
+}
+
+/**
+ * Returns the merge base between `base` and `head` as reported by GitHub,
+ * or undefined when the compare response does not include one.
+ */
+export async function fetchMergeBase(
+  octokit: ReturnType<typeof getOctokit>,
+  base: string,
+  head: string,
+): Promise<string | undefined> {
+  const { owner, repo } = ownerRepo();
+  const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+    owner,
+    repo,
+    basehead: `${base}...${head}`,
+  });
+  return data.merge_base_commit?.sha;
 }
 
 export interface CompareResult {
