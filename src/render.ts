@@ -83,6 +83,11 @@ export function parseInlineSeverity(body: string): Severity | undefined {
   return header?.[1] as Severity | undefined;
 }
 
+const SUMMARY_MARKER_RE = new RegExp(`${MARKER_SUMMARY}[^>]*-->`);
+const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
+const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
+const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
+
 export interface SummaryMarker {
   /** Head commit the previous review covered, if recorded. */
   headSha?: string;
@@ -92,12 +97,12 @@ export interface SummaryMarker {
 
 /** Parses the marker written by {@link renderSummaryBody}. */
 export function parseSummaryMarker(body: string): SummaryMarker {
-  const marker = new RegExp(`${MARKER_SUMMARY}[^>]*-->`).exec(body);
+  const marker = SUMMARY_MARKER_RE.exec(body);
   if (!marker) {
     return {};
   }
-  const headSha = /:sha=([^\s>:]{6,64})/i.exec(marker[0])?.[1];
-  const mergeBaseSha = /:merge-base=([^\s>:]{6,64})/i.exec(marker[0])?.[1];
+  const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
+  const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
   return {
     ...(headSha ? { headSha } : {}),
     ...(mergeBaseSha ? { mergeBaseSha } : {}),
@@ -106,12 +111,12 @@ export function parseSummaryMarker(body: string): SummaryMarker {
 
 /** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
 export function replaceSummaryMarkerMergeBase(body: string, mergeBaseSha: string): string {
-  const marker = new RegExp(`${MARKER_SUMMARY}[^>]*-->`).exec(body);
+  const marker = SUMMARY_MARKER_RE.exec(body);
   if (!marker) {
     return body;
   }
-  const updated = /:merge-base=[^\s>:]+/i.test(marker[0])
-    ? marker[0].replace(/:merge-base=[^\s>:]+/i, `:merge-base=${mergeBaseSha}`)
+  const updated = MERGE_BASE_REPLACE_RE.test(marker[0])
+    ? marker[0].replace(MERGE_BASE_REPLACE_RE, `:merge-base=${mergeBaseSha}`)
     : marker[0].replace(/\s*-->$/, `:merge-base=${mergeBaseSha} -->`);
   return body.slice(0, marker.index) + updated + body.slice(marker.index + marker[0].length);
 }

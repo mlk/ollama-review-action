@@ -137,7 +137,7 @@ function makeOctokit(
         compareCommitsWithBasehead: async (params: { basehead: string }) => {
           state.compareCalls.push(params.basehead);
 
-          if (params.basehead.startsWith('base-sha...')) {
+          if (params.basehead.startsWith('main...')) {
             const mergeBase = seed.mergeBase;
             if (mergeBase instanceof Error) {
               throw mergeBase;
@@ -580,7 +580,7 @@ describe('run', () => {
         deps(recorded, { info: (message) => logs.push(message) }, twoFiles),
       );
 
-      assert.deepEqual(recorded.compareCalls, ['base-sha...sha123']);
+      assert.deepEqual(recorded.compareCalls, ['main...sha123']);
       assert.ok(logs.some((line) => /full review/i.test(line)));
       const prompt = recorded.prompts.join('\n');
       assert.match(prompt, /src\/app\.ts/);
@@ -628,13 +628,13 @@ describe('run', () => {
       const prompt = recorded.prompts.join('\n');
       assert.match(prompt, /src\/other\.ts/);
       assert.deepEqual(recorded.compareCalls, [
-        'base-sha...sha123',
+        'main...sha123',
         `${previousSha}...sha123`,
       ]);
       assert.ok(logs.some((line) => /rewritten/i.test(line)));
     });
 
-    it('falls back to a full review when the base branch was force-pushed', async () => {
+    it('falls back to a full review when the merge bases diverged (force-push or retarget)', async () => {
       const logs: string[] = [];
       const seed = {
         issueComments: [previousSummary],
@@ -658,26 +658,6 @@ describe('run', () => {
       );
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
-    });
-
-    it('falls back to a full review when the pull request was retargeted', async () => {
-      const logs: string[] = [];
-      const seed = {
-        issueComments: [previousSummary],
-        mergeBase: currentMergeBase,
-        mergeBaseCompare: { behind_by: 3 },
-        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
-      };
-
-      await run(
-        deps(recorded, { info: (message) => logs.push(message) }, twoFiles, {}, seed),
-      );
-
-      const prompt = recorded.prompts.join('\n');
-      assert.match(prompt, /src\/other\.ts/);
-      assert.ok(
-        logs.some((line) => /retargeted/i.test(line) && /falling back to a full review/i.test(line)),
-      );
     });
 
     it('keeps narrowing incrementally when the base branch merely advanced', async () => {
@@ -746,7 +726,7 @@ describe('run', () => {
       assert.match(prompt, /src\/other\.ts/);
       assert.doesNotMatch(prompt, /src\/app\.ts/);
       assert.deepEqual(recorded.compareCalls, [
-        'base-sha...sha123',
+        'main...sha123',
         `${previousMergeBase}...${currentMergeBase}`,
       ]);
       assert.ok(
@@ -793,7 +773,7 @@ describe('run', () => {
       assert.match(prompt, /src\/app\.ts/);
       assert.match(prompt, /src\/other\.ts/);
       assert.deepEqual(recorded.compareCalls, [
-        'base-sha...sha123',
+        'main...sha123',
         `${previousMergeBase}...${currentMergeBase}`,
         `${previousSha}...sha123`,
       ]);
@@ -817,7 +797,7 @@ describe('run', () => {
       assert.match(prompt, /src\/app\.ts/);
       assert.match(prompt, /src\/other\.ts/);
       assert.deepEqual(recorded.compareCalls, [
-        'base-sha...sha123',
+        'main...sha123',
         `${previousMergeBase}...${currentMergeBase}`,
         `${previousSha}...sha123`,
       ]);
@@ -873,6 +853,26 @@ describe('run', () => {
       assert.ok(logs.some((line) => /between merge bases.*incomplete/i.test(line)));
     });
 
+    it('falls back to a full review when the head comparison is truncated', async () => {
+      const logs: string[] = [];
+      const seed = {
+        issueComments: [previousSummary],
+        compare: {
+          behind_by: 0,
+          files: Array.from({ length: 300 }, (_, index) => ({ filename: `file-${index}.ts` })),
+        },
+      };
+
+      await run(
+        deps(recorded, { info: (message) => logs.push(message) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+      assert.ok(logs.some((line) => /comparison lists 300 or more files.*incomplete/i.test(line)));
+    });
+
     it('falls back to a full review for a legacy marker without a merge base', async () => {
       const logs: string[] = [];
       const seed = {
@@ -893,7 +893,7 @@ describe('run', () => {
       const prompt = recorded.prompts.join('\n');
       assert.match(prompt, /src\/app\.ts/);
       assert.match(prompt, /src\/other\.ts/);
-      assert.deepEqual(recorded.compareCalls, ['base-sha...sha123']);
+      assert.deepEqual(recorded.compareCalls, ['main...sha123']);
       assert.ok(logs.some((line) => /missing its merge base/i.test(line)));
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), new RegExp(`:merge-base=${previousMergeBase}`));
@@ -961,7 +961,7 @@ describe('run', () => {
         deps(recorded, { loadConfig: () => config({ incremental: false }) }, twoFiles, {}, seed),
       );
 
-      assert.deepEqual(recorded.compareCalls, ['base-sha...sha123']);
+      assert.deepEqual(recorded.compareCalls, ['main...sha123']);
       assert.match(recorded.prompts.join('\n'), /src\/other\.ts/);
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
@@ -996,7 +996,7 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 0);
-      assert.deepEqual(recorded.compareCalls, ['base-sha...sha123']);
+      assert.deepEqual(recorded.compareCalls, ['main...sha123']);
       assert.ok(logs.some((line) => /not changed/i.test(line)));
     });
 

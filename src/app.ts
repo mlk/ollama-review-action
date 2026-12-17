@@ -113,7 +113,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let reviewed = selected;
   let incrementalSince: string | undefined;
   let currentMergeBase: string | undefined;
-  const base = pullRequest.baseSha || pullRequest.baseRef;
+  const base = pullRequest.baseRef || pullRequest.baseSha || '';
   try {
     currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
   } catch (error) {

@@ -36017,7 +36017,7 @@ async function run(deps = exports.defaultDeps) {
     let reviewed = selected;
     let incrementalSince;
     let currentMergeBase;
-    const base = pullRequest.baseSha || pullRequest.baseRef;
+    const base = pullRequest.baseRef || pullRequest.baseSha || '';
     try {
         currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
     }
@@ -37484,14 +37484,18 @@ function parseInlineSeverity(body) {
     const header = HEADER_SEVERITY_RE.exec(body);
     return header?.[1];
 }
+const SUMMARY_MARKER_RE = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`);
+const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
+const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
+const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
 /** Parses the marker written by {@link renderSummaryBody}. */
 function parseSummaryMarker(body) {
-    const marker = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`).exec(body);
+    const marker = SUMMARY_MARKER_RE.exec(body);
     if (!marker) {
         return {};
     }
-    const headSha = /:sha=([^\s>:]{6,64})/i.exec(marker[0])?.[1];
-    const mergeBaseSha = /:merge-base=([^\s>:]{6,64})/i.exec(marker[0])?.[1];
+    const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
+    const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
     return {
         ...(headSha ? { headSha } : {}),
         ...(mergeBaseSha ? { mergeBaseSha } : {}),
@@ -37499,12 +37503,12 @@ function parseSummaryMarker(body) {
 }
 /** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
 function replaceSummaryMarkerMergeBase(body, mergeBaseSha) {
-    const marker = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`).exec(body);
+    const marker = SUMMARY_MARKER_RE.exec(body);
     if (!marker) {
         return body;
     }
-    const updated = /:merge-base=[^\s>:]+/i.test(marker[0])
-        ? marker[0].replace(/:merge-base=[^\s>:]+/i, `:merge-base=${mergeBaseSha}`)
+    const updated = MERGE_BASE_REPLACE_RE.test(marker[0])
+        ? marker[0].replace(MERGE_BASE_REPLACE_RE, `:merge-base=${mergeBaseSha}`)
         : marker[0].replace(/\s*-->$/, `:merge-base=${mergeBaseSha} -->`);
     return body.slice(0, marker.index) + updated + body.slice(marker.index + marker[0].length);
 }
