@@ -5,7 +5,6 @@ import {
   buildUserPrompt,
   OUTPUT_SCHEMA,
   REVIEW_PROFILES,
-  SYSTEM_PROMPT,
   systemPromptFor,
 } from '../src/prompt';
 import { PullRequestContext } from '../src/types';
@@ -20,19 +19,13 @@ const context: PullRequestContext = {
   headRef: 'feature/items',
 };
 
-describe('SYSTEM_PROMPT', () => {
+describe('systemPromptFor', () => {
   it('tells the model not to assert facts the diff cannot show', () => {
-    assert.match(SYSTEM_PROMPT, /Do not assert facts the diff does not show/);
+    assert.match(systemPromptFor('default'), /Do not assert facts the diff does not show/);
   });
 
   it('asks for JSON only', () => {
-    assert.match(SYSTEM_PROMPT, /Respond with JSON only/);
-  });
-});
-
-describe('systemPromptFor', () => {
-  it('returns the default prompt byte-for-byte for the default profile', () => {
-    assert.equal(systemPromptFor('default'), SYSTEM_PROMPT);
+    assert.match(systemPromptFor('default'), /Respond with JSON only/);
   });
 
   it('covers every advertised profile', () => {
