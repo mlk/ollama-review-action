@@ -1,7 +1,8 @@
-// Fails when an exported symbol under src/ is not referenced by any other
-// production code under src/. References from tests do not count: an export
-// that only exists for its own test is dead API surface. Import/export
-// specifier names are not usages; only real references in code count.
+// Fails when an exported symbol under src/ is not referenced by production
+// code under src/ (references within its own module count). References from
+// tests do not count: an export that only exists for its own test is dead
+// API surface. Import/export specifier names are not usages; only real
+// references in code count.
 //
 // Known limitations: default exports and destructured export bindings
 // (for example `export const { a } = ...`) are not tracked.
