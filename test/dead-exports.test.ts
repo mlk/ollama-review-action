@@ -10,16 +10,23 @@ interface DeadExport {
 
 const loadScript = createRequire(__filename);
 const { findDeadExports } = loadScript('../../scripts/dead-exports.cjs') as {
-  findDeadExports: (sources: Array<{ fileName: string; text: string }>) => DeadExport[];
+  findDeadExports: (
+    sources: Array<{ fileName: string; text: string }>,
+    options?: { allowDiskFallback?: boolean },
+  ) => DeadExport[];
 };
 
 function source(name: string, text: string): { fileName: string; text: string } {
   return { fileName: `/repo/src/${name}`, text };
 }
 
+function analyze(sources: Array<{ fileName: string; text: string }>): DeadExport[] {
+  return findDeadExports(sources, { allowDiskFallback: false });
+}
+
 describe('findDeadExports', () => {
   it('does not count a bare import specifier as a use', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source('a.ts', 'export const value = 1;\n'),
       source('b.ts', "import { value } from './a';\n"),
     ]);
@@ -28,7 +35,7 @@ describe('findDeadExports', () => {
   });
 
   it('counts a real reference from another module as a use', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source('a.ts', 'export const value = 1;\n'),
       source('b.ts', "import { value } from './a';\nexport const out = value;\n"),
       source('c.ts', "import { out } from './b';\nexport const result = out;\n"),
@@ -40,7 +47,7 @@ describe('findDeadExports', () => {
   });
 
   it('reports dead exports declared in an export list', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source('a.ts', 'const hidden = 1;\nexport { hidden };\n'),
     ]);
 
@@ -48,7 +55,7 @@ describe('findDeadExports', () => {
   });
 
   it('counts references within the declaring module', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source(
         'a.ts',
         'export function helper() { return 1; }\nexport function caller() { return helper(); }\n',
@@ -59,7 +66,7 @@ describe('findDeadExports', () => {
   });
 
   it('reports re-exported symbols at their declaration once', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source('a.ts', 'export const value = 1;\n'),
       source('b.ts', "export { value } from './a';\n"),
     ]);
@@ -68,7 +75,7 @@ describe('findDeadExports', () => {
   });
 
   it('counts imports through a re-export as uses', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source('a.ts', 'export const value = 1;\n'),
       source('b.ts', "export { value } from './a';\n"),
       source('c.ts', "import { value } from './b';\nexport const doubled = value + value;\n"),
@@ -81,7 +88,7 @@ describe('findDeadExports', () => {
   });
 
   it('reports 1-based line numbers for each dead declaration', () => {
-    const dead = findDeadExports([
+    const dead = analyze([
       source('a.ts', 'export const one = 1;\n\nexport const two = 2;\n'),
     ]);
 

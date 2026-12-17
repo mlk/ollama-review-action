@@ -1,9 +1,9 @@
-// Pure analyzer behind scripts/check-dead-exports.cjs. Fails when an exported
-// symbol under src/ is not referenced by production code under src/
-// (references within its own module count). References from tests do not
-// count: an export that only exists for its own test is dead API surface.
-// Import/export specifier names are not usages; only real references in code
-// count.
+// Pure analyzer behind scripts/check-dead-exports.cjs. Returns diagnostics
+// for exported symbols under src/ that are not referenced by production code
+// under src/ (references within their own module count). References from tests
+// do not count: an export that only exists for its own test is dead API
+// surface. Import/export specifier names are not usages; only real references
+// in code count.
 //
 // Known limitations: default exports and destructured export bindings
 // (for example `export const { a } = ...`) are not tracked.
@@ -45,7 +45,7 @@ function declarationNameNode(symbol) {
  * @returns {Array<{ fileName: string; line: number; name: string }>} diagnostics
  *   with 1-based line numbers, deduplicated by declaration.
  */
-function findDeadExports(sources) {
+function findDeadExports(sources, { allowDiskFallback = true } = {}) {
   const sourcesByPath = new Map();
   for (const source of sources) {
     sourcesByPath.set(normalizePath(source.fileName), source);
@@ -79,21 +79,34 @@ function findDeadExports(sources) {
   const defaultFileExists = host.fileExists.bind(host);
   const defaultReadFile = host.readFile.bind(host);
   const defaultDirectoryExists = host.directoryExists?.bind(host);
+  const disk = allowDiskFallback
+    ? {
+        getSourceFile: defaultGetSourceFile,
+        fileExists: defaultFileExists,
+        readFile: defaultReadFile,
+        directoryExists: (directory) =>
+          defaultDirectoryExists ? defaultDirectoryExists(directory) : false,
+      }
+    : {
+        getSourceFile: () => undefined,
+        fileExists: () => false,
+        readFile: () => undefined,
+        directoryExists: () => false,
+      };
 
   host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
     const source = sourcesByPath.get(normalizePath(fileName));
     if (source) {
       return ts.createSourceFile(fileName, source.text, languageVersion, true);
     }
-    return defaultGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
+    return disk.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
   };
   host.fileExists = (fileName) =>
-    sourcesByPath.has(normalizePath(fileName)) || defaultFileExists(fileName);
+    sourcesByPath.has(normalizePath(fileName)) || disk.fileExists(fileName);
   host.readFile = (fileName) =>
-    sourcesByPath.get(normalizePath(fileName))?.text ?? defaultReadFile(fileName);
+    sourcesByPath.get(normalizePath(fileName))?.text ?? disk.readFile(fileName);
   host.directoryExists = (directory) =>
-    directories.has(normalizePath(directory)) ||
-    (defaultDirectoryExists ? defaultDirectoryExists(directory) : false);
+    directories.has(normalizePath(directory)) || disk.directoryExists(directory);
   host.realpath = (filePath) => filePath;
 
   const program = ts.createProgram(
