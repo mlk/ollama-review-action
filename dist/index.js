@@ -36017,12 +36017,13 @@ async function run(deps = exports.defaultDeps) {
     let reviewed = selected;
     let incrementalSince;
     let currentMergeBase;
+    let mergeBaseError;
     const base = pullRequest.baseRef || pullRequest.baseSha || '';
     try {
         currentMergeBase = await (0, github_2.fetchMergeBase)(octokit, base, pullRequest.headSha);
     }
     catch (error) {
-        deps.info(`Could not determine the merge base for this pull request: ${error.message}`);
+        mergeBaseError = error.message;
     }
     if (config.incremental) {
         const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
@@ -36034,7 +36035,7 @@ async function run(deps = exports.defaultDeps) {
             deps.info(`The previous review marker is missing its ${field} (no ${field} was recorded - either an older version of the action or a failed lookup); falling back to a full review.`);
         }
         else if (!currentMergeBase) {
-            deps.info('Could not determine the merge base for this pull request; falling back to a full review.');
+            deps.info(`Could not determine the merge base for this pull request${mergeBaseError ? ` (${mergeBaseError})` : ''}; falling back to a full review.`);
         }
         else {
             const mergeBaseMoved = previous.mergeBaseSha !== currentMergeBase;

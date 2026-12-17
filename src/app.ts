@@ -113,13 +113,12 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let reviewed = selected;
   let incrementalSince: string | undefined;
   let currentMergeBase: string | undefined;
+  let mergeBaseError: string | undefined;
   const base = pullRequest.baseRef || pullRequest.baseSha || '';
   try {
     currentMergeBase = await fetchMergeBase(octokit, base, pullRequest.headSha);
   } catch (error) {
-    deps.info(
-      `Could not determine the merge base for this pull request: ${(error as Error).message}`,
-    );
+    mergeBaseError = (error as Error).message;
   }
 
   if (config.incremental) {
@@ -133,7 +132,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       );
     } else if (!currentMergeBase) {
       deps.info(
-        'Could not determine the merge base for this pull request; falling back to a full review.',
+        `Could not determine the merge base for this pull request${
+          mergeBaseError ? ` (${mergeBaseError})` : ''
+        }; falling back to a full review.`,
       );
     } else {
       const mergeBaseMoved = previous.mergeBaseSha !== currentMergeBase;

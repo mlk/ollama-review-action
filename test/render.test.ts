@@ -207,13 +207,13 @@ describe('replaceSummaryMarkerMergeBase', () => {
   });
 
   it('appends a merge base when the marker does not have one', () => {
-    const body = renderSummaryBody('glm-5.3', 'summary text', [], [], undefined, {
-      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
-    });
+    // Exact format written by the previous release - do not generate with renderSummaryBody.
+    const body = `${MARKER_SUMMARY}:model=glm-5.3:sha=abcdef0123456789abcdef0123456789abcdef01 -->\nsummary text`;
 
     const updated = replaceSummaryMarkerMergeBase(body, '2222222222222222222222222222222222222222');
 
     assert.equal(parseSummaryMarker(updated).mergeBaseSha, '2222222222222222222222222222222222222222');
+    assert.match(updated, /summary text/);
   });
 
   it('leaves a body without a marker unchanged', () => {

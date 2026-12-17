@@ -172,7 +172,10 @@ function makeOctokit(
           if (mergeBaseCompare instanceof Error) {
             throw mergeBaseCompare;
           }
-          const behindBy = mergeBaseCompare?.behind_by ?? 0;
+          if (!mergeBaseCompare) {
+            throw new Error('compareCommitsWithBasehead was not stubbed');
+          }
+          const behindBy = mergeBaseCompare.behind_by ?? 0;
           return {
             data: {
               status: behindBy > 0 ? 'diverged' : 'ahead',
@@ -652,10 +655,10 @@ describe('run', () => {
       assert.ok(
         logs.some((line) => /base was force-pushed|retargeted/i.test(line) && /full review/i.test(line)),
       );
-      assert.ok(
-        recorded.compareCalls.includes(`${previousMergeBase}...${currentMergeBase}`),
-        'expected the merge bases to be compared',
-      );
+      assert.deepEqual(recorded.compareCalls, [
+        'main...sha123',
+        `${previousMergeBase}...${currentMergeBase}`,
+      ]);
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
     });
@@ -828,6 +831,28 @@ describe('run', () => {
       assert.doesNotMatch(
         String(recorded.updated[0]?.body),
         new RegExp(`:merge-base=${previousMergeBase}`),
+      );
+    });
+
+    it('updates the merge base when the head is unchanged and the merge-base delta is empty', async () => {
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase} -->\n## Ollama review\n`,
+          },
+        ],
+        mergeBase: currentMergeBase,
+        mergeBaseCompare: { behind_by: 0, files: [] },
+      };
+
+      await run(deps(recorded, {}, twoFiles, {}, seed));
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.updated.length, 1);
+      assert.match(
+        String(recorded.updated[0]?.body),
+        new RegExp(`:merge-base=${currentMergeBase}`),
       );
     });
 
