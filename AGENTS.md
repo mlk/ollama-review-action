@@ -175,8 +175,8 @@ line GitHub rejects makes the whole review fail with a 422.
 
 ### Writing AGENTS.md rules
 
-`AGENTS.md` is loaded into the reviewer's context on every release that includes `context_files`,
-so write rules the same way you want code and README claims written:
+`AGENTS.md` is loaded into the reviewer's context whenever `context_files` lists it (the default
+does), so write rules the same way you want code and README claims written:
 
 - State one unambiguous requirement per bullet.
 - Do not stack `must` and `should` in one requirement.
@@ -197,9 +197,10 @@ so write rules the same way you want code and README claims written:
   standing rules, and unavoidable temporary caveats name their removal step (release step 2, the
   pins PR).
 - If a new convention creates an immediate requirement for the repository (for example a README
-  note about behavior missing from the currently pinned release), satisfy it in the same PR; if
-  that is genuinely not possible, open a follow-up issue, link it from the PR description, and
-  name the PR that will resolve it. Do not leave the convention born unmet and untracked.
+  note about behavior missing from the currently pinned release), satisfy it in the same PR.
+- If that is genuinely not possible, open a follow-up issue, link it from the PR description, and
+  record which PR will resolve it (for example the next pins PR). Do not leave the convention
+  unmet and untracked.
 
 ## Commands
 

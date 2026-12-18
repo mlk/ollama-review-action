@@ -41,6 +41,23 @@ jobs:
             exit 1
           fi
 
+      - name: Verify context files fit the self-review context_max_chars budget
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const limit = 20000;
+            const files = ["AGENTS.md", "README.md"];
+            let failed = false;
+            for (const file of files) {
+              const chars = fs.readFileSync(file, "utf8").length;
+              if (chars > limit) {
+                console.error(`${file} has ${chars} characters, exceeding context_max_chars (${limit}) in self-review.yml.`);
+                failed = true;
+              }
+            }
+            if (failed) process.exit(1);
+          '
+
       - name: Verify the pinned action SHA is consistent
         run: |
           readme_sha=$(grep -oE 'ollama-review-action@[0-9a-f]{40}' README.md | head -1 | cut -d@ -f2)
