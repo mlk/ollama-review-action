@@ -403,6 +403,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let sawUsage = false;
   let budgetTokens = 0;
   let budgetExhausted = false;
+  let processedFileCount = 0;
   const budgetSkippedFiles: string[] = [];
   const recordUsage = (response: ChatResult, promptText: string): void => {
     if (response.usage) {
@@ -427,6 +428,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       );
       break;
     }
+    processedFileCount += chunk.length;
     const diffText = truncate(renderDiff(chunk), config.maxDiffChars);
     const userPrompt = buildUserPrompt(
       pullRequest,
@@ -501,7 +503,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   }
 
+  if (budgetExhausted) {
+    deps.info(
+      'The token budget skipped remaining chunks; the next run will fall back to a full review.',
+    );
+  }
   const budgetSkippedSet = new Set(budgetSkippedFiles);
+  // A file skipped by max_total_tokens is listed under "Not reviewed (budget)",
+  // not the partial-review "budget exhausted" entry from oversizedDiffPaths.
   const finalSkippedFiles = skippedFiles.filter(
     (skipped) =>
       !(skipped.reason === 'budget exhausted' && budgetSkippedSet.has(skipped.path)),
@@ -548,13 +557,17 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     allUnanchored,
     sawUsage ? totalUsage : undefined,
     {
-      headSha: pullRequest.headSha || undefined,
-      mergeBaseSha: currentMergeBase,
+      ...(budgetExhausted
+        ? {}
+        : {
+            headSha: pullRequest.headSha || undefined,
+            mergeBaseSha: currentMergeBase,
+          }),
       unanchoredFindings: allUnanchored,
       skippedFiles: finalSkippedFiles,
       budgetSkippedFiles,
-      ...(incrementalSince
-        ? { incremental: { since: incrementalSince, files: reviewed.length } }
+      ...(incrementalSince && !budgetExhausted
+        ? { incremental: { since: incrementalSince, files: processedFileCount } }
         : {}),
     },
   );

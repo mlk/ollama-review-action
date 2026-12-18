@@ -144,7 +144,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
 
-On the currently pinned release, `summary`, `findings_count`, and `comment_id` are left unset when a run exits early (for example when there are no changed files); the next pins PR removes this note.
+On the currently pinned release, `summary`, `findings_count`, `comment_id`, and `budget_exhausted` are left unset when a run exits early (`budget_exhausted` does not exist there at all); the next pins PR removes this note.
 
 ## Blocking a pull request
 

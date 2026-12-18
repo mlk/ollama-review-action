@@ -118,9 +118,10 @@ inputs:
   max_total_tokens:
     description: |
       Maximum total tokens (review + verify) to spend in one run. Unset means
-      unlimited. Before each chunk, actual usage is compared with the budget and
-      remaining chunks are skipped when exhausted; skipped files are listed in
-      the summary under "Not reviewed (budget)".
+      unlimited. Before each chunk, usage so far (API-reported, or estimated
+      from the text when the API omits it) is compared with the budget and
+      remaining chunks are skipped when exhausted; see the README
+      `max_total_tokens` documentation.
     required: false
     default: ''
 

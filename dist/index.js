@@ -36221,6 +36221,7 @@ async function run(deps = exports.defaultDeps) {
     let sawUsage = false;
     let budgetTokens = 0;
     let budgetExhausted = false;
+    let processedFileCount = 0;
     const budgetSkippedFiles = [];
     const recordUsage = (response, promptText) => {
         if (response.usage) {
@@ -36243,6 +36244,7 @@ async function run(deps = exports.defaultDeps) {
             deps.warning(`Token budget exhausted (max_total_tokens=${config.maxTotalTokens}); skipping ${remainingChunks.length} remaining chunk(s) (${remainingPaths.length} file(s)): ${remainingPaths.join(', ')}.`);
             break;
         }
+        processedFileCount += chunk.length;
         const diffText = (0, diff_1.truncate)((0, diff_1.renderDiff)(chunk), config.maxDiffChars);
         const userPrompt = (0, prompt_1.buildUserPrompt)(pullRequest, diffText, config.extraPrompt, chunk.length, contextFiles);
         const response = await deps.chat({
@@ -36290,7 +36292,12 @@ async function run(deps = exports.defaultDeps) {
             deps.debug(response.content);
         }
     }
+    if (budgetExhausted) {
+        deps.info('The token budget skipped remaining chunks; the next run will fall back to a full review.');
+    }
     const budgetSkippedSet = new Set(budgetSkippedFiles);
+    // A file skipped by max_total_tokens is listed under "Not reviewed (budget)",
+    // not the partial-review "budget exhausted" entry from oversizedDiffPaths.
     const finalSkippedFiles = skippedFiles.filter((skipped) => !(skipped.reason === 'budget exhausted' && budgetSkippedSet.has(skipped.path)));
     const unlisted = (0, render_1.unlistedSkippedCount)(finalSkippedFiles);
     if (unlisted > 0) {
@@ -36316,13 +36323,17 @@ async function run(deps = exports.defaultDeps) {
     const allUnanchored = preparedUnanchored.findings;
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
-        headSha: pullRequest.headSha || undefined,
-        mergeBaseSha: currentMergeBase,
+        ...(budgetExhausted
+            ? {}
+            : {
+                headSha: pullRequest.headSha || undefined,
+                mergeBaseSha: currentMergeBase,
+            }),
         unanchoredFindings: allUnanchored,
         skippedFiles: finalSkippedFiles,
         budgetSkippedFiles,
-        ...(incrementalSince
-            ? { incremental: { since: incrementalSince, files: reviewed.length } }
+        ...(incrementalSince && !budgetExhausted
+            ? { incremental: { since: incrementalSince, files: processedFileCount } }
             : {}),
     });
     const comments = anchored.map((finding) => {

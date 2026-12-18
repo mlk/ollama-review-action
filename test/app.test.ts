@@ -645,6 +645,9 @@ describe('run', () => {
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /### Not reviewed \(budget\)/);
     assert.match(String(summary?.body), /`file-2\.ts` - token budget exhausted/);
+    assert.doesNotMatch(String(summary?.body), /`file-2\.ts` - budget exhausted/);
+    assert.doesNotMatch(String(summary?.body), /:sha=sha123/);
+    assert.doesNotMatch(String(summary?.body), /:merge-base=/);
   });
 
   it('reviews all chunks and reports budget_exhausted false when under the cap', async () => {
