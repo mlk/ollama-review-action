@@ -65,6 +65,20 @@ export interface RepoContextFile {
   content: string;
 }
 
+export type SkipReason =
+  | 'missing patch'
+  | 'excluded by pattern'
+  | 'over max_files'
+  | 'budget exhausted'
+  | 'zero reviewable lines'
+  | 'deleted file';
+
+/** A changed file that was not sent to the model, with the reason why. */
+export interface SkippedFile {
+  path: string;
+  reason: SkipReason;
+}
+
 export interface PullRequestContext {
   number: number;
   headSha: string;

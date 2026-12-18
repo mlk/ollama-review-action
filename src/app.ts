@@ -19,8 +19,8 @@ import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
 import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
-import { selectFiles } from './select';
-import { Finding, meetsThreshold, SEVERITIES, Severity, TokenUsage } from './types';
+import { selectFilesWithReasons } from './select';
+import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, TokenUsage } from './types';
 
 export type Octokit = ReturnType<typeof getOctokit>;
 
@@ -203,7 +203,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     return;
   }
 
-  const selected = selectFiles(files, config.excludePaths, config.maxFiles);
+  const selection = selectFilesWithReasons(files, config.excludePaths, config.maxFiles);
+  const selected = selection.selected;
+  const skippedFiles: SkippedFile[] = [...selection.skipped];
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
@@ -377,6 +379,13 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   const systemPrompt = systemPromptFor(config.profile);
 
+  for (const diff of reviewed) {
+    if (renderDiff([diff]).length > config.maxDiffChars) {
+      deps.info(`${diff.path} exceeds max_diff_chars and will be truncated (budget exhausted).`);
+      skippedFiles.push({ path: diff.path, reason: 'budget exhausted' });
+    }
+  }
+
   const chunks = chunkDiffs(reviewed, config.maxDiffChars);
   deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
 
@@ -468,6 +477,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       headSha: pullRequest.headSha || undefined,
       mergeBaseSha: currentMergeBase,
       unanchoredFindings: allUnanchored,
+      skippedFiles,
       ...(incrementalSince
         ? { incremental: { since: incrementalSince, files: reviewed.length } }
         : {}),

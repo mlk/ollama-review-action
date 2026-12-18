@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { buildFileDiff } from '../src/diff';
-import { selectFiles } from '../src/select';
+import { selectFilesWithReasons } from '../src/select';
 import { FileDiff } from '../src/types';
 
 function diff(path: string, overrides: Partial<FileDiff> = {}): FileDiff {
@@ -15,6 +15,10 @@ function diff(path: string, overrides: Partial<FileDiff> = {}): FileDiff {
   });
 
   return { ...base, ...overrides };
+}
+
+function selectFiles(diffs: FileDiff[], excludePaths: string[], maxFiles: number): FileDiff[] {
+  return selectFilesWithReasons(diffs, excludePaths, maxFiles).selected;
 }
 
 describe('selectFiles', () => {
@@ -54,6 +58,38 @@ describe('selectFiles', () => {
 
     assert.equal(selected.length, 3);
     assert.equal(selected[0]?.path, 'file-0.ts');
+  });
+
+  it('reports each skipped file with its reason', () => {
+    const files = [
+      diff('src/gone.ts', { status: 'removed' }),
+      diff('yarn.lock'),
+      diff('big.bin', { truncated: true }),
+      diff('empty.ts', { commentableLines: [] }),
+      diff('src/app.ts'),
+    ];
+
+    const result = selectFilesWithReasons(files, ['**/*.lock'], 50);
+
+    assert.deepEqual(result.selected.map((file) => file.path), ['src/app.ts']);
+    assert.deepEqual(result.skipped, [
+      { path: 'src/gone.ts', reason: 'deleted file' },
+      { path: 'yarn.lock', reason: 'excluded by pattern' },
+      { path: 'big.bin', reason: 'missing patch' },
+      { path: 'empty.ts', reason: 'zero reviewable lines' },
+    ]);
+  });
+
+  it('reports files beyond max_files as skipped', () => {
+    const files = Array.from({ length: 4 }, (_, index) => diff(`file-${index}.ts`));
+
+    const result = selectFilesWithReasons(files, [], 2);
+
+    assert.deepEqual(result.selected.map((file) => file.path), ['file-0.ts', 'file-1.ts']);
+    assert.deepEqual(result.skipped, [
+      { path: 'file-2.ts', reason: 'over max_files' },
+      { path: 'file-3.ts', reason: 'over max_files' },
+    ]);
   });
 
   it('keeps everything when under the cap', () => {

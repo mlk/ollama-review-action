@@ -1,4 +1,4 @@
-import { Finding, isSeverity, SEVERITIES, Severity, TokenUsage } from './types';
+import { Finding, isSeverity, SEVERITIES, Severity, SkippedFile, TokenUsage } from './types';
 
 export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -224,6 +224,8 @@ export interface SummaryBodyOptions {
   mergeBaseSha?: string;
   /** Unanchored findings, recorded so early returns and incremental runs keep them. */
   unanchoredFindings?: Finding[];
+  /** Files skipped before or during review, listed under "Not reviewed". */
+  skippedFiles?: SkippedFile[];
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
 }
@@ -275,6 +277,15 @@ export function renderSummaryBody(
       if (finding.body) {
         lines.push(`  ${finding.body.replace(/\n+/g, ' ')}`);
       }
+    }
+    lines.push('');
+  }
+
+  if (options.skippedFiles && options.skippedFiles.length > 0) {
+    lines.push('### Not reviewed');
+    lines.push('');
+    for (const skipped of options.skippedFiles) {
+      lines.push(`- \`${skipped.path}\` - ${skipped.reason}`);
     }
     lines.push('');
   }

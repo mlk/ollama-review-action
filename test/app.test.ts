@@ -584,6 +584,81 @@ describe('run', () => {
     assert.equal(recorded.failures.length, 0);
   });
 
+  it('lists not-reviewed files and reasons in the summary', async () => {
+    const files = [
+      ...oneFile,
+      {
+        filename: 'big.bin',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+      },
+      {
+        filename: 'yarn.lock',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: '@@ -1 +1 @@\n-a\n+b',
+      },
+      {
+        filename: 'empty.ts',
+        status: 'modified',
+        additions: 0,
+        deletions: 1,
+        patch: '@@ -1 +0,0 @@\n-x',
+      },
+      {
+        filename: 'src/extra.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: '@@ -1 +1 @@\n-a\n+b',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ excludePaths: ['**/*.lock'], maxFiles: 1 }) },
+        files,
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    const body = String(summary?.body);
+    assert.match(body, /### Not reviewed/);
+    assert.match(body, /`big\.bin` - missing patch/);
+    assert.match(body, /`yarn\.lock` - excluded by pattern/);
+    assert.match(body, /`empty\.ts` - zero reviewable lines/);
+    assert.match(body, /`src\/extra\.ts` - over max_files/);
+  });
+
+  it('lists a file whose diff exceeds max_diff_chars as budget exhausted', async () => {
+    const bigFile = {
+      filename: 'src/app.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1,2 +1,2 @@\n a\n+${'x'.repeat(500)}\n-c`,
+    };
+    const logs: string[] = [];
+
+    await run(
+      deps(
+        recorded,
+        {
+          info: (message) => logs.push(message),
+          loadConfig: () => config({ maxDiffChars: 100 }),
+        },
+        [bigFile],
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /`src\/app\.ts` - budget exhausted/);
+    assert.ok(logs.some((line) => /budget exhausted/i.test(line)));
+  });
+
   it('does nothing when there are no changed files', async () => {
     await run(deps(recorded, {}, []));
 

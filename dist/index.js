@@ -36076,7 +36076,9 @@ async function run(deps = exports.defaultDeps) {
         await applyCarriedGate();
         return;
     }
-    const selected = (0, select_1.selectFiles)(files, config.excludePaths, config.maxFiles);
+    const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles);
+    const selected = selection.selected;
+    const skippedFiles = [...selection.skipped];
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
         setNeutralOutputs();
@@ -36196,6 +36198,12 @@ async function run(deps = exports.defaultDeps) {
         }
     }
     const systemPrompt = (0, prompt_1.systemPromptFor)(config.profile);
+    for (const diff of reviewed) {
+        if ((0, diff_1.renderDiff)([diff]).length > config.maxDiffChars) {
+            deps.info(`${diff.path} exceeds max_diff_chars and will be truncated (budget exhausted).`);
+            skippedFiles.push({ path: diff.path, reason: 'budget exhausted' });
+        }
+    }
     const chunks = (0, diff_1.chunkDiffs)(reviewed, config.maxDiffChars);
     deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
     const summaries = [];
@@ -36254,6 +36262,7 @@ async function run(deps = exports.defaultDeps) {
         headSha: pullRequest.headSha || undefined,
         mergeBaseSha: currentMergeBase,
         unanchoredFindings: allUnanchored,
+        skippedFiles,
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -37730,6 +37739,14 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         }
         lines.push('');
     }
+    if (options.skippedFiles && options.skippedFiles.length > 0) {
+        lines.push('### Not reviewed');
+        lines.push('');
+        for (const skipped of options.skippedFiles) {
+            lines.push(`- \`${skipped.path}\` - ${skipped.reason}`);
+        }
+        lines.push('');
+    }
     const format = (value) => value.toLocaleString('en-US');
     const footer = [
         `Reviewed with \`${model}\` - ${findings.length} finding${findings.length === 1 ? '' : 's'}.`,
@@ -37750,39 +37767,49 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.selectFiles = selectFiles;
+exports.selectFilesWithReasons = selectFilesWithReasons;
 const core_1 = __nccwpck_require__(7484);
 const diff_1 = __nccwpck_require__(9952);
 /**
  * Picks the files worth sending to the model: not deleted, not excluded by
  * pattern, and not missing a patch (GitHub omits patches for very large
- * diffs, and there is nothing to review in those files).
+ * diffs, and there is nothing to review in those files). Also returns the
+ * skipped files and reasons so the review summary can show its blind spots.
  */
-function selectFiles(diffs, excludePaths, maxFiles) {
+function selectFilesWithReasons(diffs, excludePaths, maxFiles) {
     const selected = [];
+    const skipped = [];
     for (const diff of diffs) {
         if (diff.status === 'removed') {
+            (0, core_1.info)(`Skipping deleted path: ${diff.path}`);
+            skipped.push({ path: diff.path, reason: 'deleted file' });
             continue;
         }
         if (excludePaths.length > 0 && (0, diff_1.matchesAnyGlob)(diff.path, excludePaths)) {
             (0, core_1.info)(`Skipping excluded path: ${diff.path}`);
+            skipped.push({ path: diff.path, reason: 'excluded by pattern' });
             continue;
         }
         if (diff.truncated) {
             (0, core_1.info)(`Skipping ${diff.path}: GitHub did not return a patch for it.`);
+            skipped.push({ path: diff.path, reason: 'missing patch' });
             continue;
         }
         if (diff.commentableLines.length === 0) {
             (0, core_1.info)(`Skipping ${diff.path}: no reviewable lines in the diff.`);
+            skipped.push({ path: diff.path, reason: 'zero reviewable lines' });
             continue;
         }
         selected.push(diff);
     }
     if (selected.length > maxFiles) {
         (0, core_1.warning)(`Reviewing the first ${maxFiles} of ${selected.length} changed files (input "max_files").`);
-        return selected.slice(0, maxFiles);
+        for (const diff of selected.slice(maxFiles)) {
+            skipped.push({ path: diff.path, reason: 'over max_files' });
+        }
+        return { selected: selected.slice(0, maxFiles), skipped };
     }
-    return selected;
+    return { selected, skipped };
 }
 
 
