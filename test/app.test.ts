@@ -2086,6 +2086,77 @@ describe('run', () => {
       assert.match(String(recorded.updated[0]?.body), /`src\/other\.ts` - budget exhausted/);
     });
 
+    it('keeps inline comments and unanchored findings for budget-skipped files on incremental runs', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'file-2.ts',
+            line: 1,
+            severity: 'critical',
+            title: 'Persisted critical',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const files = Array.from({ length: 3 }, (_, index) => ({
+        filename: `file-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+      }));
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [0, 1, 2].map((index) => ({
+          id: 10 + index,
+          body: '<!-- ollama-review-action:inline severity=major -->old finding',
+          path: `file-${index}.ts`,
+          user: { login: 'bot' },
+        })),
+        compare: { behind_by: 0, files: files.map((file) => ({ filename: file.filename })) },
+      };
+      let calls = 0;
+      const chat: Deps['chat'] = async () => {
+        calls += 1;
+        return {
+          content: JSON.stringify({ summary: 'Chunk summary.', findings: [] }),
+          usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+        };
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            chat,
+            loadConfig: () =>
+              config({
+                maxDiffChars: 100,
+                maxTotalTokens: 1500,
+                failOn: 'critical',
+                failOnUnanchored: true,
+              }),
+          },
+          files,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(calls, 2);
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      const body = String(recorded.updated[0]?.body);
+      assert.match(body, /### Not reviewed \(budget\)/);
+      assert.match(body, /`file-2\.ts` - token budget exhausted/);
+      assert.match(body, /Persisted critical/);
+      assert.doesNotMatch(body, /Incremental review/);
+      assert.doesNotMatch(body, /:sha=sha123/);
+      assert.doesNotMatch(body, /:merge-base=/);
+      assert.equal(recorded.outputs.failed, 'true');
+    });
+
     it('does nothing when no reviewed file changed since the last review', async () => {
       const logs: string[] = [];
       const seed = {

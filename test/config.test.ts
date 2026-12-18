@@ -210,10 +210,16 @@ describe('loadConfig', () => {
     assert.equal(loadConfig().maxTotalTokens, 5000);
   });
 
+  it('rejects a fractional max_total_tokens that would floor to zero', () => {
+    baseEnv();
+    process.env.INPUT_MAX_TOTAL_TOKENS = '0.5';
+    assert.throws(() => loadConfig(), /Input "max_total_tokens" must be a positive integer/);
+  });
+
   it('rejects a non-positive max_total_tokens', () => {
     baseEnv();
     process.env.INPUT_MAX_TOTAL_TOKENS = '0';
-    assert.throws(() => loadConfig(), /Input "max_total_tokens" must be a positive number/);
+    assert.throws(() => loadConfig(), /Input "max_total_tokens" must be a positive integer/);
   });
 
   it('accepts a fail_on severity', () => {

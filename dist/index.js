@@ -36201,19 +36201,10 @@ async function run(deps = exports.defaultDeps) {
     }
     const systemPrompt = (0, prompt_1.systemPromptFor)(config.profile);
     const { chunks } = (0, diff_1.chunkDiffs)(reviewed, config.maxDiffChars);
-    for (const path of (0, diff_1.oversizedDiffPaths)(selected, config.maxDiffChars)) {
+    const oversizedSelectedPaths = (0, diff_1.oversizedDiffPaths)(selected, config.maxDiffChars);
+    for (const path of oversizedSelectedPaths) {
         deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
-        skippedFiles.push({ path, reason: 'budget exhausted' });
     }
-    const skipPriority = {
-        'budget exhausted': 0,
-        'over max_files': 1,
-        'missing patch': 2,
-        'zero reviewable lines': 3,
-        'deleted file': 4,
-        'excluded by pattern': 5,
-    };
-    skippedFiles.sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
     deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
     const summaries = [];
     const findings = [];
@@ -36222,6 +36213,7 @@ async function run(deps = exports.defaultDeps) {
     let budgetTokens = 0;
     let budgetExhausted = false;
     let processedFileCount = 0;
+    const processedPaths = new Set();
     const budgetSkippedFiles = [];
     const recordUsage = (response, promptText) => {
         if (response.usage) {
@@ -36245,6 +36237,12 @@ async function run(deps = exports.defaultDeps) {
             break;
         }
         processedFileCount += chunk.length;
+        for (const diff of chunk) {
+            processedPaths.add(diff.path);
+            if (diff.previousPath) {
+                processedPaths.add(diff.previousPath);
+            }
+        }
         const diffText = (0, diff_1.truncate)((0, diff_1.renderDiff)(chunk), config.maxDiffChars);
         const userPrompt = (0, prompt_1.buildUserPrompt)(pullRequest, diffText, config.extraPrompt, chunk.length, contextFiles);
         const response = await deps.chat({
@@ -36296,9 +36294,20 @@ async function run(deps = exports.defaultDeps) {
         deps.info('The token budget skipped remaining chunks; the next run will fall back to a full review.');
     }
     const budgetSkippedSet = new Set(budgetSkippedFiles);
-    // A file skipped by max_total_tokens is listed under "Not reviewed (budget)",
-    // not the partial-review "budget exhausted" entry from oversizedDiffPaths.
-    const finalSkippedFiles = skippedFiles.filter((skipped) => !(skipped.reason === 'budget exhausted' && budgetSkippedSet.has(skipped.path)));
+    const skipPriority = {
+        'budget exhausted': 0,
+        'over max_files': 1,
+        'missing patch': 2,
+        'zero reviewable lines': 3,
+        'deleted file': 4,
+        'excluded by pattern': 5,
+    };
+    const finalSkippedFiles = [
+        ...skippedFiles,
+        ...oversizedSelectedPaths
+            .filter((path) => !budgetSkippedSet.has(path))
+            .map((path) => ({ path, reason: 'budget exhausted' })),
+    ].sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
     const unlisted = (0, render_1.unlistedSkippedCount)(finalSkippedFiles);
     if (unlisted > 0) {
         deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
@@ -36307,9 +36316,7 @@ async function run(deps = exports.defaultDeps) {
     const { anchored, unanchored } = (0, github_2.anchorFindings)(findings, reviewed);
     // Paths whose previous inline comments are replaced with this run's findings:
     // exactly the files that were re-reviewed (plus their old names on renames).
-    const reReviewedPaths = incrementalSince
-        ? new Set(reviewed.flatMap((diff) => diff.previousPath ? [diff.path, diff.previousPath] : [diff.path]))
-        : undefined;
+    const reReviewedPaths = incrementalSince ? processedPaths : undefined;
     const carriedUnanchored = reReviewedPaths && previous?.unanchoredFindings
         ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
         : [];
@@ -36516,8 +36523,8 @@ function loadConfig() {
     let maxTotalTokens;
     if (maxTotalTokensRaw !== '') {
         const value = Number(maxTotalTokensRaw);
-        if (!Number.isFinite(value) || value <= 0) {
-            throw new Error(`Input "max_total_tokens" must be a positive number, got "${maxTotalTokensRaw}".`);
+        if (!Number.isFinite(value) || Math.floor(value) < 1) {
+            throw new Error(`Input "max_total_tokens" must be a positive integer, got "${maxTotalTokensRaw}".`);
         }
         maxTotalTokens = Math.floor(value);
     }

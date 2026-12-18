@@ -6,7 +6,7 @@ export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 export const MARKER_INLINE = '<!-- ollama-review-action:inline';
 export const MAX_SKIPPED_FILES_LISTED = 20;
 
-export function unlistedSkippedCount(files: readonly unknown[]): number {
+export function unlistedSkippedCount(files: readonly SkippedFile[] | readonly string[]): number {
   return Math.max(0, files.length - MAX_SKIPPED_FILES_LISTED);
 }
 

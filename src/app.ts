@@ -382,19 +382,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const systemPrompt = systemPromptFor(config.profile);
 
   const { chunks } = chunkDiffs(reviewed, config.maxDiffChars);
-  for (const path of oversizedDiffPaths(selected, config.maxDiffChars)) {
+  const oversizedSelectedPaths = oversizedDiffPaths(selected, config.maxDiffChars);
+  for (const path of oversizedSelectedPaths) {
     deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
-    skippedFiles.push({ path, reason: 'budget exhausted' });
   }
-  const skipPriority: Record<SkipReason, number> = {
-    'budget exhausted': 0,
-    'over max_files': 1,
-    'missing patch': 2,
-    'zero reviewable lines': 3,
-    'deleted file': 4,
-    'excluded by pattern': 5,
-  };
-  skippedFiles.sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
   deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
 
   const summaries: string[] = [];
@@ -404,6 +395,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let budgetTokens = 0;
   let budgetExhausted = false;
   let processedFileCount = 0;
+  const processedPaths = new Set<string>();
   const budgetSkippedFiles: string[] = [];
   const recordUsage = (response: ChatResult, promptText: string): void => {
     if (response.usage) {
@@ -429,6 +421,12 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       break;
     }
     processedFileCount += chunk.length;
+    for (const diff of chunk) {
+      processedPaths.add(diff.path);
+      if (diff.previousPath) {
+        processedPaths.add(diff.previousPath);
+      }
+    }
     const diffText = truncate(renderDiff(chunk), config.maxDiffChars);
     const userPrompt = buildUserPrompt(
       pullRequest,
@@ -509,12 +507,20 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     );
   }
   const budgetSkippedSet = new Set(budgetSkippedFiles);
-  // A file skipped by max_total_tokens is listed under "Not reviewed (budget)",
-  // not the partial-review "budget exhausted" entry from oversizedDiffPaths.
-  const finalSkippedFiles = skippedFiles.filter(
-    (skipped) =>
-      !(skipped.reason === 'budget exhausted' && budgetSkippedSet.has(skipped.path)),
-  );
+  const skipPriority: Record<SkipReason, number> = {
+    'budget exhausted': 0,
+    'over max_files': 1,
+    'missing patch': 2,
+    'zero reviewable lines': 3,
+    'deleted file': 4,
+    'excluded by pattern': 5,
+  };
+  const finalSkippedFiles: SkippedFile[] = [
+    ...skippedFiles,
+    ...oversizedSelectedPaths
+      .filter((path) => !budgetSkippedSet.has(path))
+      .map((path) => ({ path, reason: 'budget exhausted' as const })),
+  ].sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
   const unlisted = unlistedSkippedCount(finalSkippedFiles);
   if (unlisted > 0) {
     deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
@@ -526,13 +532,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   // Paths whose previous inline comments are replaced with this run's findings:
   // exactly the files that were re-reviewed (plus their old names on renames).
-  const reReviewedPaths = incrementalSince
-    ? new Set(
-        reviewed.flatMap((diff) =>
-          diff.previousPath ? [diff.path, diff.previousPath] : [diff.path],
-        ),
-      )
-    : undefined;
+  const reReviewedPaths = incrementalSince ? processedPaths : undefined;
   const carriedUnanchored =
     reReviewedPaths && previous?.unanchoredFindings
       ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))

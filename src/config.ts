@@ -171,9 +171,9 @@ export function loadConfig(): Config {
   let maxTotalTokens: number | undefined;
   if (maxTotalTokensRaw !== '') {
     const value = Number(maxTotalTokensRaw);
-    if (!Number.isFinite(value) || value <= 0) {
+    if (!Number.isFinite(value) || Math.floor(value) < 1) {
       throw new Error(
-        `Input "max_total_tokens" must be a positive number, got "${maxTotalTokensRaw}".`,
+        `Input "max_total_tokens" must be a positive integer, got "${maxTotalTokensRaw}".`,
       );
     }
     maxTotalTokens = Math.floor(value);
