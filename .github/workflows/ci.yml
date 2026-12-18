@@ -46,7 +46,7 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const workflow = fs.readFileSync('.github/workflows/self-review.yml', 'utf8');
-          const limitMatch = workflow.match(/^\s*context_max_chars:\s*['"]?(\d+)['"]?\s*$/m);
+          const limitMatch = workflow.match(/^\s*context_max_chars:\s*['"]?(\d+)['"]?\s*(?:#.*)?$/m);
           const filesMatch = workflow.match(/^\s*context_files:\s*(.+?)\s*$/m);
           const missing = [
             !limitMatch && 'context_max_chars',

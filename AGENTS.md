@@ -187,8 +187,8 @@ does), so write rules the same way you want code and README claims written:
 - When adding a rule, a caveat, or an exception, audit the rest of this file in the same change.
 - Make the exception explicit where the conflicting rule lives.
 - Prefer concrete examples to abstract phrasing.
-- For rules about flags, guards, or conditions, follow the concrete flag-parity convention under
-  Testing conventions.
+- For rules about flags, guards, or conditions, use a concrete example, in the style of the
+  `review_drafts` flag-parity bullet under Testing conventions.
 - Keep terminology exact: the tag `v1` is moved; the pins PR moves the pins to the new SHA; a SHA
   itself is immutable and is never "moved".
 - Reference numbered release steps instead of paraphrasing them.

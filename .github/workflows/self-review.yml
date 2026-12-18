@@ -26,9 +26,11 @@ jobs:
       - uses: mlk/ollama-review-action@637b8047b5f317fe1576941dc98ee5475414c5f7 # v1
         with:
           model: glm-5.3
+          # Pinned 637b804 declares context_files/context_max_chars in action.yml
+          # and reads both in src/config.ts.
           context_files: AGENTS.md,README.md
-          # Sized so AGENTS.md and README.md reach the reviewer context untruncated;
-          # raise it if either grows past the limit.
+          # Sized so AGENTS.md and README.md reach the reviewer untruncated; if either grows past the limit,
+          # raise this (more prompt tokens per review) or trim the file.
           context_max_chars: 20000
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
