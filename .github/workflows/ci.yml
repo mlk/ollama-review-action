@@ -45,8 +45,15 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const limit = 20000;
-            const files = ["AGENTS.md", "README.md"];
+            const workflow = fs.readFileSync(".github/workflows/self-review.yml", "utf8");
+            const limitMatch = workflow.match(/^\s*context_max_chars:\s*['"]?(\d+)['"]?\s*$/m);
+            const filesMatch = workflow.match(/^\s*context_files:\s*['"]?([^'"\n]+)['"]?\s*$/m);
+            if (!limitMatch || !filesMatch) {
+              console.error("context_files or context_max_chars not found in self-review.yml");
+              process.exit(1);
+            }
+            const limit = Number(limitMatch[1]);
+            const files = filesMatch[1].split(",").map((file) => file.trim()).filter(Boolean);
             let failed = false;
             for (const file of files) {
               const chars = fs.readFileSync(file, "utf8").length;

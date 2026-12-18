@@ -184,9 +184,8 @@ does), so write rules the same way you want code and README claims written:
 - If an option exists only for compatibility with the currently pinned release, label it as a
   temporary caveat rather than a free choice.
 - Do not let bullets or sections contradict each other.
-- When adding a rule that states something holds indefinitely, a caveat, or an exception, audit
-  the rest of this file in the same change and make the exception explicit where the conflicting
-  rule lives.
+- When adding a rule, a caveat, or an exception, audit the rest of this file in the same change.
+- Make the exception explicit where the conflicting rule lives.
 - Prefer concrete examples to abstract phrasing.
 - For rules about flags, guards, or conditions, follow the concrete flag-parity convention under
   Testing conventions.
@@ -194,8 +193,8 @@ does), so write rules the same way you want code and README claims written:
   itself is immutable and is never "moved".
 - Reference numbered release steps instead of paraphrasing them.
 - Follow "Keep rationale single-sourced and timeless" under Review-proof: avoid time-bound
-  standing rules, and unavoidable temporary caveats name their removal step (release step 2, the
-  pins PR).
+  standing rules.
+- An unavoidable temporary caveat names its removal step (release step 2, the pins PR).
 - If a new convention creates an immediate requirement for the repository (for example a README
   note about behavior missing from the currently pinned release), satisfy it in the same PR.
 - If that is genuinely not possible, open a follow-up issue, link it from the PR description, and
@@ -214,7 +213,7 @@ npm run coverage           # The unit tests plus the coverage report and the thr
 npm run build              # Bundle src/main.ts into dist/index.js
 ```
 
-Run `npm run all` before opening a pull request - it runs the lint, typecheck, dead-export check, coverage and build steps that CI also runs. CI additionally verifies the bundle is complete (`verify:bundle`), that `dist/` matches `src/`, and that the pinned action SHA in `README.md` and `.github/workflows/self-review.yml` agree.
+Run `npm run all` before opening a pull request - it runs the lint, typecheck, dead-export check, coverage and build steps that CI also runs. CI additionally verifies the bundle is complete (`verify:bundle`), that `dist/` matches `src/`, that each `context_files` entry in `.github/workflows/self-review.yml` fits within its `context_max_chars` budget, and that the pinned action SHA in `README.md` and `.github/workflows/self-review.yml` agree.
 
 ## Development
 
