@@ -663,6 +663,34 @@ describe('run', () => {
     assert.match(prompt, /diff truncated at 100 characters/);
   });
 
+  it('notes skipped files beyond the listed cap in the log', async () => {
+    const files = Array.from({ length: 22 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: '@@ -1 +1 @@\n-a\n+b',
+    }));
+    const logs: string[] = [];
+
+    await run(
+      deps(
+        recorded,
+        {
+          info: (message) => logs.push(message),
+          loadConfig: () => config({ maxFiles: 1 }),
+        },
+        files,
+      ),
+    );
+
+    assert.ok(
+      logs.some((line) => /1 skipped file\(s\) are not listed in the summary/.test(line)),
+    );
+    const body = String(recorded.created.find((call) => 'issue_number' in call)?.body);
+    assert.match(body, /- and 1 more \(see the job log\)/);
+  });
+
   it('does nothing when there are no changed files', async () => {
     await run(deps(recorded, {}, []));
 

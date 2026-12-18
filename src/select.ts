@@ -51,6 +51,7 @@ export function selectFilesWithReasons(
       `Reviewing the first ${maxFiles} of ${selected.length} changed files (input "max_files").`,
     );
     for (const diff of selected.slice(maxFiles)) {
+      info(`Skipping ${diff.path}: over max_files (input "max_files").`);
       skipped.push({ path: diff.path, reason: 'over max_files' });
     }
     return { selected: selected.slice(0, maxFiles), skipped };
