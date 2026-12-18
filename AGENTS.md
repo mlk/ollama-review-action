@@ -63,7 +63,7 @@ The runner executes `dist/index.js`, not `src/`. A change under `src/` that is n
 change that does not happen. CI fails when `dist/` is out of date, which catches this, but the
 commit should still contain the rebuilt bundle.
 
-### The pinned SHA has to be moved by hand
+### The pins have to be moved by hand
 
 The action is pinned to a full commit SHA in `README.md` and in `.github/workflows/self-review.yml`.
 A SHA is immutable, which is the point - but it means a new release is not picked up on its own.
@@ -179,8 +179,8 @@ line GitHub rejects makes the whole review fail with a 422.
 so write rules the same way you want code and README claims written:
 
 - State one unambiguous requirement per bullet.
-- Do not combine `must`, `should`, and `or`, or offer alternatives unless both are genuinely
-  intended.
+- Do not stack `must` and `should` in one requirement.
+- Do not offer alternatives unless each one is genuinely acceptable.
 - If an option exists only for compatibility with the currently pinned release, label it as a
   temporary caveat rather than a free choice.
 - Do not let bullets or sections contradict each other.
@@ -188,17 +188,14 @@ so write rules the same way you want code and README claims written:
   the rest of this file in the same change and make the exception explicit where the conflicting
   rule lives.
 - Prefer concrete examples to abstract phrasing.
-- For rules about flags, guards, or conditions, name a real input and state what the test must
-  assert (for example: `review_drafts: true` must assert the same model calls, posted comments,
-  and outputs as the normal-path test).
-- Keep terminology exact: the tag `v1` is moved; the pins PR moves the pinned SHAs; an immutable
-  SHA is never "moved".
+- For rules about flags, guards, or conditions, follow the concrete flag-parity convention under
+  Testing conventions.
+- Keep terminology exact: the tag `v1` is moved; the pins PR moves the pins to the new SHA; a SHA
+  itself is immutable and is never "moved".
 - Reference numbered release steps instead of paraphrasing them.
-- Do not write transition-scoped or time-bound statements as standing rules ("until the next
-  pins PR", "the pinned SHA predates X"); state the lasting reason instead.
-- If a temporary caveat is unavoidable, give it a concrete removal owner/step (for example
-  release step 2, the pins PR) so it cannot go stale.
-- Note the exception wherever the rule stating something holds indefinitely is written.
+- Follow "Keep rationale single-sourced and timeless" under Review-proof: avoid time-bound
+  standing rules, and unavoidable temporary caveats name their removal step (release step 2, the
+  pins PR).
 - If a new convention creates an immediate requirement for the repository (for example a README
   note about behavior missing from the currently pinned release), satisfy it in the same PR or
   open a follow-up issue; do not leave the convention born unmet.
