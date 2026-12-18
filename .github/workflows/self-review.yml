@@ -14,9 +14,7 @@ concurrency:
 
 jobs:
   review:
-    if: >-
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,5 +22,6 @@ jobs:
       - uses: mlk/ollama-review-action@637b8047b5f317fe1576941dc98ee5475414c5f7 # v1
         with:
           model: glm-5.3
+          review_drafts: false
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}

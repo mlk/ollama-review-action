@@ -17,6 +17,7 @@ const context: PullRequestContext = {
   author: 'michael',
   baseRef: 'main',
   headRef: 'feature/items',
+  draft: false,
 };
 
 describe('systemPromptFor', () => {

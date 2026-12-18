@@ -91,6 +91,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const pullRequest = await getPullRequestContext(octokit);
   deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
 
+  if (pullRequest.draft && !config.reviewDrafts) {
+    deps.info(
+      'Pull request is a draft and review_drafts is false - skipping the review.',
+    );
+    applyFailGate([]);
+    return;
+  }
+
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {
     deps.info('No changed files to review.');

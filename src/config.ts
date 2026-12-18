@@ -24,6 +24,7 @@ export interface Config {
   failOn: Severity | 'none';
   postReview: boolean;
   incremental: boolean;
+  reviewDrafts: boolean;
 }
 
 function getIntInput(name: string, fallback: number): number {
@@ -180,5 +181,6 @@ export function loadConfig(): Config {
     failOn: failOnRaw as Severity | 'none',
     postReview: getBoolInput('post_review', true),
     incremental: getBoolInput('incremental', true),
+    reviewDrafts: getBoolInput('review_drafts', false),
   };
 }
