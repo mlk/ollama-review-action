@@ -581,7 +581,12 @@ describe('run', () => {
       assert.equal(recorded.created.length, 0);
       assert.equal(recorded.updated.length, 0);
       assert.ok(logs.some((line) => /draft/i.test(line) && /review_drafts/i.test(line)));
-      assert.equal(recorded.outputs.failed, 'false');
+      assert.deepEqual(recorded.outputs, {
+        summary: 'Skipped: pull request is a draft (review_drafts is false).',
+        findings_count: 0,
+        comment_id: '',
+        failed: 'false',
+      });
     });
 
     it('reviews draft pull requests when review_drafts is enabled', async () => {

@@ -93,6 +93,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info(
       'Pull request is a draft and review_drafts is false - skipping the review.',
     );
+    deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
+    deps.setOutput('findings_count', 0);
+    deps.setOutput('comment_id', '');
     applyFailGate([]);
     return;
   }
