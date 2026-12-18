@@ -132,17 +132,7 @@ function asString(value: unknown): string {
  * Parses the model response into a summary and a list of findings, dropping
  * anything that is structurally invalid.
  */
-export function parseReview(text: string): ParsedReview {
-  const payload = extractJsonObject(text);
-
-  if (typeof payload !== 'object' || payload === null) {
-    throw new Error('The model response was not a JSON object.');
-  }
-
-  const record = payload as Record<string, unknown>;
-  const summary = asString(record.summary) || 'No summary was provided.';
-  const rawFindings = Array.isArray(record.findings) ? record.findings : [];
-
+function parseFindings(rawFindings: unknown[]): Finding[] {
   const findings: Finding[] = [];
 
   for (const entry of rawFindings) {
@@ -181,5 +171,44 @@ export function parseReview(text: string): ParsedReview {
     findings.push(finding);
   }
 
-  return { summary, findings };
+  return findings;
+}
+
+export function parseReview(text: string): ParsedReview {
+  const payload = extractJsonObject(text);
+
+  if (typeof payload !== 'object' || payload === null) {
+    throw new Error('The model response was not a JSON object.');
+  }
+
+  const record = payload as Record<string, unknown>;
+  const summary = asString(record.summary) || 'No summary was provided.';
+  const rawFindings = Array.isArray(record.findings) ? record.findings : [];
+
+  return { summary, findings: parseFindings(rawFindings) };
+}
+
+/** Parses the verify pass response, returning valid 1-based finding indices to keep. */
+export function parseKeptIndices(text: string, totalFindings: number): number[] {
+  const payload = extractJsonObject(text);
+  let raw: unknown;
+  if (Array.isArray(payload)) {
+    raw = payload;
+  } else if (typeof payload === 'object' && payload !== null) {
+    raw = (payload as Record<string, unknown>).kept;
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error('The verify response did not include a kept array.');
+  }
+  const kept = new Set<number>();
+  for (const entry of raw) {
+    const index = typeof entry === 'number' ? entry : Number(entry);
+    if (Number.isInteger(index) && index >= 1 && index <= totalFindings) {
+      kept.add(index);
+    }
+  }
+  if (raw.length > 0 && kept.size === 0) {
+    throw new Error('The verify response listed kept findings but none were valid indices.');
+  }
+  return [...kept].sort((left, right) => left - right);
 }

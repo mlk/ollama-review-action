@@ -76,6 +76,7 @@ function config(overrides: Partial<Config> = {}): Config {
     postReview: true,
     incremental: true,
     reviewDrafts: false,
+    verify: false,
     ...overrides,
   };
 }
@@ -285,6 +286,302 @@ describe('run', () => {
 
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /1,500 tokens \(1,000 in \/ 500 out\)/);
+  });
+
+  function verifyChat(overrides: {
+    reviewFindings: Array<Record<string, unknown>>;
+    kept?: number[];
+    verifyError?: Error;
+    verifyUsage?: { promptTokens: number; completionTokens: number; totalTokens: number };
+  }) {
+    const calls: Array<{
+      options: Parameters<Deps['chat']>[0];
+      messages: Parameters<Deps['chat']>[1];
+    }> = [];
+    return {
+      calls,
+      chat: async (
+        options: Parameters<Deps['chat']>[0],
+        messages: Parameters<Deps['chat']>[1],
+      ) => {
+        calls.push({ options, messages });
+        if (calls.length === 1) {
+          return {
+            content: JSON.stringify({
+              summary: 'Looks fine.',
+              findings: overrides.reviewFindings,
+            }),
+            usage: { promptTokens: 1000, completionTokens: 500, totalTokens: 1500 },
+          };
+        }
+        if (overrides.verifyError) {
+          throw overrides.verifyError;
+        }
+        return {
+          content: JSON.stringify({ kept: overrides.kept ?? [] }),
+          ...(overrides.verifyUsage ? { usage: overrides.verifyUsage } : {}),
+        };
+      },
+    };
+  }
+
+  const keepFinding = {
+    path: 'src/app.ts',
+    line: 2,
+    severity: 'major',
+    title: 'Real issue',
+    body: 'Supported by the diff.',
+  };
+  const dropFinding = {
+    path: 'src/app.ts',
+    line: 3,
+    severity: 'critical',
+    title: 'False positive',
+    body: 'Not supported.',
+  };
+
+  it('drops findings rejected by the verify pass', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [1] });
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: fake.chat,
+          loadConfig: () => config({ verify: true, extraPrompt: 'Focus on widgets.' }),
+        },
+        oneFile,
+        { 'AGENTS.md': 'House rule.' },
+      ),
+    );
+
+    assert.equal(fake.calls.length, 2);
+    assert.equal(fake.calls[1]?.options.temperature, 0);
+    assert.equal(fake.calls[0]?.options.temperature, 0.2);
+    const verifyPrompt = fake.calls[1]?.messages[1]?.content ?? '';
+    assert.match(verifyPrompt, /Real issue/);
+    assert.match(verifyPrompt, /False positive/);
+    assert.match(verifyPrompt, /Drop any finding you cannot point at in the diff/);
+    assert.match(verifyPrompt, /Proposed findings:\n1\. /);
+    assert.match(verifyPrompt, /House rule\./);
+    assert.match(verifyPrompt, /Focus on widgets\./);
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 1);
+    assert.match(String(inline[0]?.body), /Real issue/);
+    assert.equal(recorded.outputs.findings_count, 1);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /1 finding\./);
+  });
+
+  it('keeps original findings and warns when the verify call fails', async () => {
+    const fake = verifyChat({
+      reviewFindings: [keepFinding],
+      verifyError: new Error('verify failed'),
+    });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.warnings.length, 1);
+    assert.match(recorded.warnings[0] ?? '', /Could not verify findings.*verify failed/i);
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 1);
+    assert.match(String(inline[0]?.body), /Real issue/);
+    assert.equal(recorded.outputs.findings_count, 1);
+  });
+
+  it('keeps original findings and warns when verify returns only invalid indices', async () => {
+    const fake = verifyChat({
+      reviewFindings: [keepFinding],
+      kept: [0, 99],
+    });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.warnings.length, 1);
+    assert.match(recorded.warnings[0] ?? '', /Could not verify findings.*valid indices/i);
+    assert.equal(recorded.outputs.findings_count, 1);
+  });
+
+  it('drops all findings when verify explicitly returns an empty kept list', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [] });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_count, 0);
+    assert.equal(recorded.created.filter((call) => 'path' in call).length, 0);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /0 findings\./);
+  });
+
+  it('keeps original findings and warns when verify returns an unparseable response', async () => {
+    let calls = 0;
+    const chat = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          content: JSON.stringify({ summary: 'Looks fine.', findings: [keepFinding] }),
+        };
+      }
+      return { content: 'not json' };
+    };
+
+    await run(
+      deps(recorded, { chat, loadConfig: () => config({ verify: true }) }, oneFile),
+    );
+
+    assert.equal(recorded.warnings.length, 1);
+    assert.match(recorded.warnings[0] ?? '', /Could not verify findings/);
+    assert.equal(recorded.outputs.findings_count, 1);
+  });
+
+  it('includes verify token usage in the summary footer', async () => {
+    const fake = verifyChat({
+      reviewFindings: [keepFinding],
+      kept: [1],
+      verifyUsage: { promptTokens: 200, completionTokens: 100, totalTokens: 300 },
+    });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /1,800 tokens \(1,200 in \/ 600 out\)/);
+  });
+
+  it('verifies each chunk separately and accumulates verify usage across chunks', async () => {
+    const files = Array.from({ length: 6 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1,2 +1,2 @@\n a\n+${'x'.repeat(400)}`,
+    }));
+    let reviewCalls = 0;
+    let verifyCalls = 0;
+    const verifyPrompts: string[] = [];
+    const chat: Deps['chat'] = async (_options, messages) => {
+      const userPrompt = messages[1]?.content ?? '';
+      if (userPrompt.includes('Proposed findings:')) {
+        verifyCalls += 1;
+        verifyPrompts.push(userPrompt);
+        return {
+          content: JSON.stringify({ kept: [1] }),
+          usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+        };
+      }
+      reviewCalls += 1;
+      const path = /### ([^\s]+)/.exec(userPrompt)?.[1] ?? 'file-0.ts';
+      return {
+        content: JSON.stringify({
+          summary: 'Chunk summary.',
+          findings: [{ path, line: 2, severity: 'major', title: 'Issue', body: 'Body' }],
+        }),
+        usage: { promptTokens: 1000, completionTokens: 500, totalTokens: 1500 },
+      };
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat,
+          loadConfig: () => config({ verify: true, maxDiffChars: 600 }),
+        },
+        files,
+      ),
+    );
+
+    assert.ok(reviewCalls > 1);
+    assert.equal(verifyCalls, reviewCalls);
+    assert.equal(verifyPrompts.length, reviewCalls);
+    for (const prompt of verifyPrompts) {
+      assert.equal((prompt.match(/### /g) ?? []).length, 1);
+    }
+    const totalTokens = reviewCalls * 1500 + verifyCalls * 150;
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), new RegExp(`${totalTokens.toLocaleString('en-US')} tokens`));
+  });
+
+  it('skips verify for chunks with no findings', async () => {
+    const files = Array.from({ length: 6 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1,2 +1,2 @@\n a\n+${'x'.repeat(400)}`,
+    }));
+    let reviewCalls = 0;
+    let verifyCalls = 0;
+    const chat: Deps['chat'] = async (_options, messages) => {
+      const userPrompt = messages[1]?.content ?? '';
+      if (userPrompt.includes('Proposed findings:')) {
+        verifyCalls += 1;
+        return { content: JSON.stringify({ kept: [1] }) };
+      }
+      reviewCalls += 1;
+      const path = /### ([^\s]+)/.exec(userPrompt)?.[1] ?? 'file-0.ts';
+      return {
+        content: JSON.stringify({
+          summary: 'Chunk summary.',
+          findings:
+            reviewCalls === 1
+              ? [{ path, line: 2, severity: 'major', title: 'Issue', body: 'Body' }]
+              : [],
+        }),
+      };
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat,
+          loadConfig: () => config({ verify: true, maxDiffChars: 600 }),
+        },
+        files,
+      ),
+    );
+
+    assert.ok(reviewCalls > 1);
+    assert.equal(verifyCalls, 1);
+  });
+
+  it('does not call verify when verify is disabled', async () => {
+    let calls = 0;
+    const chat = async () => {
+      calls += 1;
+      return {
+        content: JSON.stringify({ summary: 'Looks fine.', findings: [keepFinding] }),
+      };
+    };
+
+    await run(deps(recorded, { chat }, oneFile));
+
+    assert.equal(calls, 1);
+    assert.equal(recorded.outputs.findings_count, 1);
   });
 
   it('accumulates token usage across chunks', async () => {

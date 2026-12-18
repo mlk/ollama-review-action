@@ -109,6 +109,12 @@ inputs:
       works; see the README `review_drafts` documentation for how the two interact.
     required: false
     default: 'false'
+  verify:
+    description: >
+      Run a second temperature-0 pass that drops findings the diff does not
+      support; see the README `verify` documentation for failure handling.
+    required: false
+    default: 'false'
 
 outputs:
   summary:

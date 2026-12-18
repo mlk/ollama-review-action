@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { extractJsonObject, parseReview } from '../src/parse';
+import { extractJsonObject, parseKeptIndices, parseReview } from '../src/parse';
 import { meetsThreshold } from '../src/types';
 
 describe('extractJsonObject', () => {
@@ -139,5 +139,30 @@ describe('meetsThreshold', () => {
     assert.equal(meetsThreshold('minor', 'major'), false);
     assert.equal(meetsThreshold('major', 'major'), true);
     assert.equal(meetsThreshold('nit', 'nit'), true);
+  });
+});
+
+describe('parseKeptIndices', () => {
+  it('parses a kept array of indices, ignoring out-of-range entries and deduplicating', () => {
+    const kept = parseKeptIndices('{"kept": [2, "1", 2, 0, 9, "x"]}', 2);
+
+    assert.deepEqual(kept, [1, 2]);
+  });
+
+  it('accepts a bare array of kept indices and an explicit empty kept list', () => {
+    assert.deepEqual(parseKeptIndices('[1]', 3), [1]);
+    assert.deepEqual(parseKeptIndices('{"kept": []}', 3), []);
+  });
+
+  it('throws when entries exist but none are valid indices', () => {
+    assert.throws(() => parseKeptIndices('{"kept": [0, 9, "x"]}', 3), /none were valid indices/);
+    assert.throws(
+      () => parseKeptIndices('{"kept": [{"path": "src/app.ts"}]}', 3),
+      /none were valid indices/,
+    );
+  });
+
+  it('throws when the response has no kept array', () => {
+    assert.throws(() => parseKeptIndices('{"findings": []}', 3), /kept array/);
   });
 });

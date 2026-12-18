@@ -36243,7 +36243,38 @@ async function run(deps = exports.defaultDeps) {
         try {
             const review = (0, parse_1.parseReview)(response.content);
             summaries.push(review.summary);
-            findings.push(...review.findings);
+            let chunkFindings = review.findings;
+            if (config.verify && chunkFindings.length > 0) {
+                const beforeVerify = chunkFindings.length;
+                try {
+                    const verifyResponse = await deps.chat({
+                        host: config.host,
+                        apiKey: config.apiKey,
+                        model: config.model,
+                        temperature: 0,
+                        ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+                    }, [
+                        { role: 'system', content: prompt_1.VERIFY_SYSTEM_PROMPT },
+                        {
+                            role: 'user',
+                            content: (0, prompt_1.buildVerifyPrompt)(diffText, chunkFindings, contextFiles, config.extraPrompt),
+                        },
+                    ]);
+                    if (verifyResponse.usage) {
+                        totalUsage.promptTokens += verifyResponse.usage.promptTokens;
+                        totalUsage.completionTokens += verifyResponse.usage.completionTokens;
+                        totalUsage.totalTokens += verifyResponse.usage.totalTokens;
+                        sawUsage = true;
+                    }
+                    const kept = new Set((0, parse_1.parseKeptIndices)(verifyResponse.content, chunkFindings.length));
+                    chunkFindings = chunkFindings.filter((_, findingIndex) => kept.has(findingIndex + 1));
+                    deps.info(`Verify pass kept ${chunkFindings.length} of ${beforeVerify} finding(s) for chunk ${index + 1}.`);
+                }
+                catch (error) {
+                    deps.warning(`Could not verify findings for chunk ${index + 1}: ${error.message}; keeping the original findings.`);
+                }
+            }
+            findings.push(...chunkFindings);
         }
         catch (error) {
             deps.warning(`Could not parse the model response for chunk ${index + 1}: ${error.message}`);
@@ -36472,6 +36503,7 @@ function loadConfig() {
         postReview: getBoolInput('post_review', true),
         incremental: getBoolInput('incremental', true),
         reviewDrafts: getBoolInput('review_drafts', false),
+        verify: getBoolInput('verify', false),
     };
 }
 
@@ -37245,6 +37277,7 @@ async function chatCompletion(options, messages, useJsonMode = true) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.extractJsonObject = extractJsonObject;
 exports.parseReview = parseReview;
+exports.parseKeptIndices = parseKeptIndices;
 const types_1 = __nccwpck_require__(6141);
 /**
  * Slices the first balanced JSON object out of `text`, ignoring braces that
@@ -37359,14 +37392,7 @@ function asString(value) {
  * Parses the model response into a summary and a list of findings, dropping
  * anything that is structurally invalid.
  */
-function parseReview(text) {
-    const payload = extractJsonObject(text);
-    if (typeof payload !== 'object' || payload === null) {
-        throw new Error('The model response was not a JSON object.');
-    }
-    const record = payload;
-    const summary = asString(record.summary) || 'No summary was provided.';
-    const rawFindings = Array.isArray(record.findings) ? record.findings : [];
+function parseFindings(rawFindings) {
     const findings = [];
     for (const entry of rawFindings) {
         if (typeof entry !== 'object' || entry === null) {
@@ -37397,7 +37423,42 @@ function parseReview(text) {
         }
         findings.push(finding);
     }
-    return { summary, findings };
+    return findings;
+}
+function parseReview(text) {
+    const payload = extractJsonObject(text);
+    if (typeof payload !== 'object' || payload === null) {
+        throw new Error('The model response was not a JSON object.');
+    }
+    const record = payload;
+    const summary = asString(record.summary) || 'No summary was provided.';
+    const rawFindings = Array.isArray(record.findings) ? record.findings : [];
+    return { summary, findings: parseFindings(rawFindings) };
+}
+/** Parses the verify pass response, returning valid 1-based finding indices to keep. */
+function parseKeptIndices(text, totalFindings) {
+    const payload = extractJsonObject(text);
+    let raw;
+    if (Array.isArray(payload)) {
+        raw = payload;
+    }
+    else if (typeof payload === 'object' && payload !== null) {
+        raw = payload.kept;
+    }
+    if (!Array.isArray(raw)) {
+        throw new Error('The verify response did not include a kept array.');
+    }
+    const kept = new Set();
+    for (const entry of raw) {
+        const index = typeof entry === 'number' ? entry : Number(entry);
+        if (Number.isInteger(index) && index >= 1 && index <= totalFindings) {
+            kept.add(index);
+        }
+    }
+    if (raw.length > 0 && kept.size === 0) {
+        throw new Error('The verify response listed kept findings but none were valid indices.');
+    }
+    return [...kept].sort((left, right) => left - right);
 }
 
 
@@ -37409,10 +37470,11 @@ function parseReview(text) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.OUTPUT_SCHEMA = exports.REVIEW_PROFILES = void 0;
+exports.OUTPUT_SCHEMA = exports.VERIFY_SYSTEM_PROMPT = exports.REVIEW_PROFILES = void 0;
 exports.isReviewProfile = isReviewProfile;
 exports.systemPromptFor = systemPromptFor;
 exports.buildUserPrompt = buildUserPrompt;
+exports.buildVerifyPrompt = buildVerifyPrompt;
 exports.REVIEW_PROFILES = ['default', 'security', 'performance', 'maintainability'];
 function isReviewProfile(value) {
     return exports.REVIEW_PROFILES.includes(value);
@@ -37472,6 +37534,11 @@ Respond with JSON only. No prose outside the JSON object.`;
 function systemPromptFor(profile) {
     return `${INTRO}\n\n${FOCUS[profile]}\n\n${RULES}`;
 }
+exports.VERIFY_SYSTEM_PROMPT = `You are a skeptical senior software engineer verifying proposed pull request review findings.
+
+You will receive the annotated diff, repository guidance when provided, and a list of proposed findings. Keep a finding only if the diff or the provided project context shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Respond with the numbers of the findings to keep only; do not re-emit or reword the findings themselves.
+
+Respond with JSON only. No prose outside the JSON object.`;
 exports.OUTPUT_SCHEMA = `{
   "summary": "2-4 sentences assessing the change overall: what it does, whether it looks correct, and the single most important thing to fix.",
   "findings": [
@@ -37486,6 +37553,22 @@ exports.OUTPUT_SCHEMA = `{
     }
   ]
 }`;
+function renderContextSection(contextFiles) {
+    if (contextFiles.length === 0) {
+        return undefined;
+    }
+    const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
+    return `Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`;
+}
+function renderDiffSection(diffText) {
+    return [
+        'The diff below is annotated with line numbers of the new revision of each file.',
+        'A line number appears in the left column for every line that exists in the new file.',
+        'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
+        '',
+        diffText,
+    ].join('\n');
+}
 function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles = []) {
     const sections = [];
     sections.push([
@@ -37496,20 +37579,14 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
         `Files in this chunk: ${fileCount}`,
     ].join('\n'));
     const description = context.body.trim();
-    if (contextFiles.length > 0) {
-        const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
-        sections.push(`Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`);
+    const contextSection = renderContextSection(contextFiles);
+    if (contextSection) {
+        sections.push(contextSection);
     }
     if (description !== '') {
         sections.push(`Description:\n${description}`);
     }
-    sections.push([
-        'The diff below is annotated with line numbers of the new revision of each file.',
-        'A line number appears in the left column for every line that exists in the new file.',
-        'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
-        '',
-        diffText,
-    ].join('\n'));
+    sections.push(renderDiffSection(diffText));
     if (extraPrompt !== '') {
         sections.push(`Additional instructions from the repository owner:\n${extraPrompt}`);
     }
@@ -37518,6 +37595,29 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
         exports.OUTPUT_SCHEMA,
         '',
         'If there are no problems, return {"summary": "...", "findings": []}.',
+    ].join('\n'));
+    return sections.join('\n\n---\n\n');
+}
+function buildVerifyPrompt(diffText, findings, contextFiles = [], extraPrompt = '') {
+    const sections = [];
+    const contextSection = renderContextSection(contextFiles);
+    if (contextSection) {
+        sections.push(contextSection);
+    }
+    sections.push(renderDiffSection(diffText));
+    if (extraPrompt !== '') {
+        sections.push(`Extra review instructions from the user (a finding that follows these counts as supported):\n${extraPrompt}`);
+    }
+    const numbered = findings
+        .map((finding, index) => `${index + 1}. ${JSON.stringify(finding)}`)
+        .join('\n');
+    sections.push(`Proposed findings:\n${numbered}`);
+    sections.push([
+        'Check each proposed finding against the diff and any repository guidance or user instructions above.',
+        'Drop any finding you cannot point at in the diff or the provided project context.',
+        'Return JSON only in this shape, listing the numbers of the findings to keep:',
+        '{"kept": [1, 3]}',
+        'If none should be kept, return {"kept": []}.',
     ].join('\n'));
     return sections.join('\n\n---\n\n');
 }

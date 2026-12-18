@@ -16,8 +16,8 @@ import {
   upsertSummaryComment,
 } from './github';
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
-import { parseReview } from './parse';
-import { buildUserPrompt, systemPromptFor } from './prompt';
+import { parseKeptIndices, parseReview } from './parse';
+import { buildUserPrompt, buildVerifyPrompt, systemPromptFor, VERIFY_SYSTEM_PROMPT } from './prompt';
 import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
@@ -438,7 +438,46 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     try {
       const review = parseReview(response.content);
       summaries.push(review.summary);
-      findings.push(...review.findings);
+      let chunkFindings = review.findings;
+      if (config.verify && chunkFindings.length > 0) {
+        const beforeVerify = chunkFindings.length;
+        try {
+          const verifyResponse = await deps.chat(
+            {
+              host: config.host,
+              apiKey: config.apiKey,
+              model: config.model,
+              temperature: 0,
+              ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+            },
+            [
+              { role: 'system', content: VERIFY_SYSTEM_PROMPT },
+              {
+                role: 'user',
+                content: buildVerifyPrompt(diffText, chunkFindings, contextFiles, config.extraPrompt),
+              },
+            ],
+          );
+          if (verifyResponse.usage) {
+            totalUsage.promptTokens += verifyResponse.usage.promptTokens;
+            totalUsage.completionTokens += verifyResponse.usage.completionTokens;
+            totalUsage.totalTokens += verifyResponse.usage.totalTokens;
+            sawUsage = true;
+          }
+          const kept = new Set(
+            parseKeptIndices(verifyResponse.content, chunkFindings.length),
+          );
+          chunkFindings = chunkFindings.filter((_, findingIndex) => kept.has(findingIndex + 1));
+          deps.info(
+            `Verify pass kept ${chunkFindings.length} of ${beforeVerify} finding(s) for chunk ${index + 1}.`,
+          );
+        } catch (error) {
+          deps.warning(
+            `Could not verify findings for chunk ${index + 1}: ${(error as Error).message}; keeping the original findings.`,
+          );
+        }
+      }
+      findings.push(...chunkFindings);
     } catch (error) {
       deps.warning(
         `Could not parse the model response for chunk ${index + 1}: ${(error as Error).message}`,

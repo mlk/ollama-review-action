@@ -22,6 +22,7 @@ const ENV_KEYS = [
   'INPUT_POST_REVIEW',
   'INPUT_INCREMENTAL',
   'INPUT_REVIEW_DRAFTS',
+  'INPUT_VERIFY',
   'OLLAMA_API_KEY',
   'GITHUB_TOKEN',
 ];
@@ -115,6 +116,7 @@ describe('loadConfig', () => {
     assert.equal(config.failOnUnanchored, true);
     assert.equal(config.postReview, true);
     assert.equal(config.reviewDrafts, false);
+    assert.equal(config.verify, false);
     assert.deepEqual(config.excludePaths, []);
     // The default list lives in action.yml; the loader only sees the input value.
     assert.deepEqual(config.contextFiles, []);
@@ -190,6 +192,13 @@ describe('loadConfig', () => {
     baseEnv();
     process.env.INPUT_REVIEW_DRAFTS = 'true';
     assert.equal(loadConfig().reviewDrafts, true);
+  });
+
+  it('disables verify by default and can enable it', () => {
+    baseEnv();
+    assert.equal(loadConfig().verify, false);
+    process.env.INPUT_VERIFY = 'true';
+    assert.equal(loadConfig().verify, true);
   });
 
   it('accepts a fail_on severity', () => {

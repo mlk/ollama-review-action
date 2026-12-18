@@ -1,4 +1,4 @@
-import { PullRequestContext, RepoContextFile } from './types';
+import { Finding, PullRequestContext, RepoContextFile } from './types';
 
 export const REVIEW_PROFILES = ['default', 'security', 'performance', 'maintainability'] as const;
 export type ReviewProfile = (typeof REVIEW_PROFILES)[number];
@@ -70,6 +70,12 @@ export function systemPromptFor(profile: ReviewProfile): string {
   return `${INTRO}\n\n${FOCUS[profile]}\n\n${RULES}`;
 }
 
+export const VERIFY_SYSTEM_PROMPT = `You are a skeptical senior software engineer verifying proposed pull request review findings.
+
+You will receive the annotated diff, repository guidance when provided, and a list of proposed findings. Keep a finding only if the diff or the provided project context shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Respond with the numbers of the findings to keep only; do not re-emit or reword the findings themselves.
+
+Respond with JSON only. No prose outside the JSON object.`;
+
 export const OUTPUT_SCHEMA = `{
   "summary": "2-4 sentences assessing the change overall: what it does, whether it looks correct, and the single most important thing to fix.",
   "findings": [
@@ -84,6 +90,24 @@ export const OUTPUT_SCHEMA = `{
     }
   ]
 }`;
+
+function renderContextSection(contextFiles: RepoContextFile[]): string | undefined {
+  if (contextFiles.length === 0) {
+    return undefined;
+  }
+  const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
+  return `Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`;
+}
+
+function renderDiffSection(diffText: string): string {
+  return [
+    'The diff below is annotated with line numbers of the new revision of each file.',
+    'A line number appears in the left column for every line that exists in the new file.',
+    'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
+    '',
+    diffText,
+  ].join('\n');
+}
 
 export function buildUserPrompt(
   context: PullRequestContext,
@@ -105,26 +129,16 @@ export function buildUserPrompt(
   );
 
   const description = context.body.trim();
-  if (contextFiles.length > 0) {
-    const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
-    sections.push(
-      `Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`,
-    );
+  const contextSection = renderContextSection(contextFiles);
+  if (contextSection) {
+    sections.push(contextSection);
   }
 
   if (description !== '') {
     sections.push(`Description:\n${description}`);
   }
 
-  sections.push(
-    [
-      'The diff below is annotated with line numbers of the new revision of each file.',
-      'A line number appears in the left column for every line that exists in the new file.',
-      'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
-      '',
-      diffText,
-    ].join('\n'),
-  );
+  sections.push(renderDiffSection(diffText));
 
   if (extraPrompt !== '') {
     sections.push(`Additional instructions from the repository owner:\n${extraPrompt}`);
@@ -139,5 +153,38 @@ export function buildUserPrompt(
     ].join('\n'),
   );
 
+  return sections.join('\n\n---\n\n');
+}
+
+export function buildVerifyPrompt(
+  diffText: string,
+  findings: Finding[],
+  contextFiles: RepoContextFile[] = [],
+  extraPrompt = '',
+): string {
+  const sections: string[] = [];
+  const contextSection = renderContextSection(contextFiles);
+  if (contextSection) {
+    sections.push(contextSection);
+  }
+  sections.push(renderDiffSection(diffText));
+  if (extraPrompt !== '') {
+    sections.push(
+      `Extra review instructions from the user (a finding that follows these counts as supported):\n${extraPrompt}`,
+    );
+  }
+  const numbered = findings
+    .map((finding, index) => `${index + 1}. ${JSON.stringify(finding)}`)
+    .join('\n');
+  sections.push(`Proposed findings:\n${numbered}`);
+  sections.push(
+    [
+      'Check each proposed finding against the diff and any repository guidance or user instructions above.',
+      'Drop any finding you cannot point at in the diff or the provided project context.',
+      'Return JSON only in this shape, listing the numbers of the findings to keep:',
+      '{"kept": [1, 3]}',
+      'If none should be kept, return {"kept": []}.',
+    ].join('\n'),
+  );
   return sections.join('\n\n---\n\n');
 }
