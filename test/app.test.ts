@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import * as github from '@actions/github';
 
@@ -73,6 +73,7 @@ function config(overrides: Partial<Config> = {}): Config {
     failOn: 'none',
     postReview: true,
     incremental: true,
+    reviewDrafts: false,
     ...overrides,
   };
 }
@@ -542,6 +543,73 @@ describe('run', () => {
 
     assert.match(recorded.warnings[0] ?? '', /Could not write the job summary/);
     assert.equal(recorded.failures.length, 0);
+  });
+
+  describe('draft pull requests', () => {
+    let savedPayload: typeof github.context.payload;
+
+    beforeEach(() => {
+      savedPayload = github.context.payload;
+    });
+
+    afterEach(() => {
+      github.context.payload = savedPayload;
+    });
+
+    function setDraft(draft: boolean): void {
+      github.context.payload = {
+        number: 7,
+        pull_request: {
+          number: 7,
+          title: 'A title',
+          body: 'A body',
+          draft,
+          head: { sha: 'sha123', ref: 'feature' },
+          base: { ref: 'main', sha: 'base-sha' },
+          user: { login: 'michael' },
+        },
+      } as typeof github.context.payload;
+    }
+
+    it('skips draft pull requests by default', async () => {
+      setDraft(true);
+      const logs: string[] = [];
+
+      await run(deps(recorded, { info: (message) => logs.push(message) }, oneFile));
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.created.length, 0);
+      assert.equal(recorded.updated.length, 0);
+      assert.ok(logs.some((line) => /draft/i.test(line) && /review_drafts/i.test(line)));
+      assert.deepEqual(recorded.outputs, {
+        summary: 'Skipped: pull request is a draft (review_drafts is false).',
+        findings_count: 0,
+        comment_id: '',
+        failed: 'false',
+      });
+    });
+
+    it('reviews draft pull requests when review_drafts is enabled', async () => {
+      setDraft(true);
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ reviewDrafts: true }) }, oneFile),
+      );
+
+      assert.equal(recorded.prompts.length, 1);
+      assert.equal(recorded.created.length, 2);
+    });
+
+    it('reviews non-draft pull requests when review_drafts is enabled', async () => {
+      setDraft(false);
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ reviewDrafts: true }) }, oneFile),
+      );
+
+      assert.equal(recorded.prompts.length, 1);
+      assert.equal(recorded.created.length, 2);
+    });
   });
 
   describe('incremental re-review', () => {

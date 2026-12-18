@@ -86,10 +86,21 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
-  deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
-
   const pullRequest = await getPullRequestContext(octokit);
   deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
+
+  if (pullRequest.draft && !config.reviewDrafts) {
+    deps.info(
+      'Pull request is a draft and review_drafts is false - skipping the review.',
+    );
+    deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
+    deps.setOutput('findings_count', 0);
+    deps.setOutput('comment_id', '');
+    applyFailGate([]);
+    return;
+  }
+
+  deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
 
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {

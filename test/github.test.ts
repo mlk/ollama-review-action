@@ -634,6 +634,7 @@ describe('getPullRequestContext', () => {
         head: { sha: 'sha', ref: 'feature' },
         base: { ref: 'main', sha: 'base-sha' },
         user: { login: 'michael' },
+        draft: true,
       },
     } as typeof github.context.payload;
 
@@ -644,6 +645,7 @@ describe('getPullRequestContext', () => {
     assert.equal(context.headSha, 'sha');
     assert.equal(context.baseSha, 'base-sha');
     assert.equal(context.author, 'michael');
+    assert.equal(context.draft, true);
 
     github.context.payload = savedPayload;
     process.env.GITHUB_REF = savedRef;
@@ -658,6 +660,67 @@ describe('getPullRequestContext', () => {
     assert.equal(context.headSha, 'sha-from-api');
     assert.equal(context.baseSha, 'base-sha-from-api');
     assert.equal(context.title, 'From the API');
+    assert.equal(context.draft, false);
+
+    github.context.payload = savedPayload;
+    process.env.GITHUB_REF = savedRef;
+  });
+
+  it('reads the draft flag from the API when the payload has no pull_request', async () => {
+    github.context.payload = { number: 7 } as typeof github.context.payload;
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async (params: { owner: string; repo: string; pull_number: number }) => {
+            assert.deepEqual(params, { owner: 'owner', repo: 'repo', pull_number: 7 });
+            return {
+              data: {
+                head: { sha: 'sha', ref: 'feature' },
+                base: { ref: 'main', sha: 'base-sha' },
+                title: 'Draft PR',
+                body: '',
+                user: { login: 'michael' },
+                draft: true,
+              },
+            };
+          },
+        },
+      },
+    } as unknown as ReturnType<typeof github.getOctokit>;
+
+    const context = await getPullRequestContext(octokit);
+
+    assert.equal(context.draft, true);
+
+    github.context.payload = savedPayload;
+    process.env.GITHUB_REF = savedRef;
+  });
+
+  it('treats a payload pull_request without a draft flag as non-draft', async () => {
+    github.context.payload = {
+      number: 7,
+      pull_request: {
+        number: 7,
+        title: 'No flag',
+        body: '',
+        head: { sha: 'sha', ref: 'feature' },
+        base: { ref: 'main', sha: 'base-sha' },
+        user: { login: 'michael' },
+      },
+    } as typeof github.context.payload;
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async () => {
+            throw new Error('should not fetch the pull request from the API');
+          },
+        },
+      },
+    } as unknown as ReturnType<typeof github.getOctokit>;
+
+    const context = await getPullRequestContext(octokit);
+
+    assert.equal(context.draft, false);
 
     github.context.payload = savedPayload;
     process.env.GITHUB_REF = savedRef;

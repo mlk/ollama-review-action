@@ -94,6 +94,14 @@ inputs:
       on the other files. Set to "false" to always review the full diff.
     required: false
     default: 'true'
+  review_drafts:
+    description: |
+      Review draft pull requests instead of skipping them. Defaults to "false":
+      drafts exit early with a log line instead of spending model calls. A
+      workflow-level `github.event.pull_request.draft == false` condition still
+      works; see the README `review_drafts` documentation for how the two interact.
+    required: false
+    default: 'false'
 
 outputs:
   summary:

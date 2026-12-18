@@ -26,6 +26,7 @@ interface PayloadPullRequest {
   title?: string;
   body?: string;
   user?: { login?: string };
+  draft?: boolean;
 }
 
 export async function getPullRequestContext(
@@ -61,6 +62,7 @@ export async function getPullRequestContext(
       author: String(pullRequest.user?.login ?? 'unknown'),
       baseRef: String(pullRequest.base?.ref ?? ''),
       headRef: String(pullRequest.head?.ref ?? ''),
+      draft: Boolean(pullRequest.draft),
     };
   }
 
@@ -74,6 +76,7 @@ export async function getPullRequestContext(
     author: data.user?.login ?? 'unknown',
     baseRef: data.base.ref,
     headRef: data.head.ref,
+    draft: Boolean(data.draft),
   };
 }
 

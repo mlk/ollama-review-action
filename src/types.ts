@@ -75,4 +75,5 @@ export interface PullRequestContext {
   author: string;
   baseRef: string;
   headRef: string;
+  draft: boolean;
 }

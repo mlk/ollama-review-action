@@ -20,6 +20,7 @@ const ENV_KEYS = [
   'INPUT_FAIL_ON',
   'INPUT_POST_REVIEW',
   'INPUT_INCREMENTAL',
+  'INPUT_REVIEW_DRAFTS',
   'OLLAMA_API_KEY',
   'GITHUB_TOKEN',
 ];
@@ -111,6 +112,7 @@ describe('loadConfig', () => {
     assert.equal(config.temperature, 0.2);
     assert.equal(config.failOn, 'none');
     assert.equal(config.postReview, true);
+    assert.equal(config.reviewDrafts, false);
     assert.deepEqual(config.excludePaths, []);
     // The default list lives in action.yml; the loader only sees the input value.
     assert.deepEqual(config.contextFiles, []);
@@ -175,6 +177,17 @@ describe('loadConfig', () => {
     baseEnv();
     process.env.INPUT_INCREMENTAL = 'false';
     assert.equal(loadConfig().incremental, false);
+  });
+
+  it('does not review drafts by default', () => {
+    baseEnv();
+    assert.equal(loadConfig().reviewDrafts, false);
+  });
+
+  it('can enable draft reviews', () => {
+    baseEnv();
+    process.env.INPUT_REVIEW_DRAFTS = 'true';
+    assert.equal(loadConfig().reviewDrafts, true);
   });
 
   it('accepts a fail_on severity', () => {

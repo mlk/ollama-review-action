@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   review:
+    # Keep this guard even though review_drafts (default false) skips the
+    # review: it also avoids starting a runner on every push to a draft.
     if: >-
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository

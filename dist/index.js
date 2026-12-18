@@ -35994,9 +35994,17 @@ async function run(deps = exports.defaultDeps) {
             deps.setFailed(`The review found a ${worst} severity issue (fail_on=${config.failOn}).`);
         }
     };
-    deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
+    if (pullRequest.draft && !config.reviewDrafts) {
+        deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
+        deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
+        deps.setOutput('findings_count', 0);
+        deps.setOutput('comment_id', '');
+        applyFailGate([]);
+        return;
+    }
+    deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
     const files = await (0, github_2.fetchChangedFiles)(octokit, pullRequest.number);
     if (files.length === 0) {
         deps.info('No changed files to review.');
@@ -36353,6 +36361,7 @@ function loadConfig() {
         failOn: failOnRaw,
         postReview: getBoolInput('post_review', true),
         incremental: getBoolInput('incremental', true),
+        reviewDrafts: getBoolInput('review_drafts', false),
     };
 }
 
@@ -36593,6 +36602,7 @@ async function getPullRequestContext(octokit) {
             author: String(pullRequest.user?.login ?? 'unknown'),
             baseRef: String(pullRequest.base?.ref ?? ''),
             headRef: String(pullRequest.head?.ref ?? ''),
+            draft: Boolean(pullRequest.draft),
         };
     }
     const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
@@ -36605,6 +36615,7 @@ async function getPullRequestContext(octokit) {
         author: data.user?.login ?? 'unknown',
         baseRef: data.base.ref,
         headRef: data.head.ref,
+        draft: Boolean(data.draft),
     };
 }
 /**
