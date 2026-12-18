@@ -143,27 +143,36 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
 
+  let previous: Awaited<ReturnType<typeof fetchPreviousReviewMarker>>;
+  try {
+    previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
+  } catch (error) {
+    deps.warning(`Could not read the previous review marker: ${(error as Error).message}`);
+  }
+
+  const applyCarriedGate = async (): Promise<void> => {
+    const carried = failCandidates(
+      await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+      'carried',
+    );
+    const unanchoredCandidates =
+      config.failOnUnanchored && previous?.unanchoredSeverities
+        ? failCandidates(previous.unanchoredSeverities, 'unanchored')
+        : [];
+    applyFailGate([...carried, ...unanchoredCandidates]);
+  };
+
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {
     deps.info('No changed files to review.');
-    applyFailGate(
-      failCandidates(
-        await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-        'carried',
-      ),
-    );
+    await applyCarriedGate();
     return;
   }
 
   const selected = selectFiles(files, config.excludePaths, config.maxFiles);
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
-    applyFailGate(
-      failCandidates(
-        await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-        'carried',
-      ),
-    );
+    await applyCarriedGate();
     return;
   }
 
@@ -184,7 +193,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   }
 
   if (config.incremental) {
-    const previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
     if (!previous) {
       deps.info('No previous review found for this pull request - doing a full review.');
     } else if (!previous.headSha || !previous.mergeBaseSha) {
@@ -208,12 +216,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         deps.info(
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
-        applyFailGate(
-          failCandidates(
-            await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-            'carried',
-          ),
-        );
+        await applyCarriedGate();
         return;
       }
 
@@ -288,12 +291,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           deps.info(
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
-          applyFailGate(
-            failCandidates(
-              await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-              'carried',
-            ),
-          );
+          await applyCarriedGate();
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
               octokit,
@@ -404,6 +402,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     {
       headSha: pullRequest.headSha || undefined,
       mergeBaseSha: currentMergeBase,
+      unanchoredSeverities: [...new Set(unanchored.map((finding) => finding.severity))],
       ...(incrementalSince
         ? { incremental: { since: incrementalSince, files: reviewed.length } }
         : {}),

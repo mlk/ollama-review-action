@@ -440,6 +440,61 @@ describe('run', () => {
     assert.match(recorded.failures[0] ?? '', /anchored and unanchored findings/);
   });
 
+  it('records unanchored severities in the summary marker', async () => {
+    await run(
+      deps(
+        recorded,
+        { ...unanchoredChat('critical'), loadConfig: () => config({ failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /:unanchored=critical/);
+  });
+
+  it('keeps failing on persisted unanchored findings during early returns', async () => {
+    const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase}:unanchored=critical -->\n## Ollama review\n`;
+    const seed = {
+      issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+    };
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ failOn: 'critical' }) },
+        [],
+        {},
+        seed,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 0);
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /unanchored finding/);
+  });
+
+  it('ignores persisted unanchored findings when fail_on_unanchored is false', async () => {
+    const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase}:unanchored=critical -->\n## Ollama review\n`;
+    const seed = {
+      issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+    };
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ failOn: 'critical', failOnUnanchored: false }) },
+        [],
+        {},
+        seed,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.failures.length, 0);
+  });
+
   it('does not fail when nothing reaches the threshold', async () => {
     await run(
       deps(
@@ -1288,6 +1343,7 @@ describe('run', () => {
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /blocker/);
+      assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
     });
 
     it('fails the gate when nothing was re-reviewed but a blocking finding still stands', async () => {

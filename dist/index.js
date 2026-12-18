@@ -36032,16 +36032,30 @@ async function run(deps = exports.defaultDeps) {
         return;
     }
     deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
+    let previous;
+    try {
+        previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
+    }
+    catch (error) {
+        deps.warning(`Could not read the previous review marker: ${error.message}`);
+    }
+    const applyCarriedGate = async () => {
+        const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
+        const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredSeverities
+            ? failCandidates(previous.unanchoredSeverities, 'unanchored')
+            : [];
+        applyFailGate([...carried, ...unanchoredCandidates]);
+    };
     const files = await (0, github_2.fetchChangedFiles)(octokit, pullRequest.number);
     if (files.length === 0) {
         deps.info('No changed files to review.');
-        applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
+        await applyCarriedGate();
         return;
     }
     const selected = (0, select_1.selectFiles)(files, config.excludePaths, config.maxFiles);
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
-        applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
+        await applyCarriedGate();
         return;
     }
     // Narrow to the files that changed since the last review, so a synchronize
@@ -36061,7 +36075,6 @@ async function run(deps = exports.defaultDeps) {
         mergeBaseError = error.message;
     }
     if (config.incremental) {
-        const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
         if (!previous) {
             deps.info('No previous review found for this pull request - doing a full review.');
         }
@@ -36079,7 +36092,7 @@ async function run(deps = exports.defaultDeps) {
             const changedPaths = new Set();
             if (!mergeBaseMoved && !headChanged) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
-                applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
+                await applyCarriedGate();
                 return;
             }
             const tryCompare = async (from, to, describe) => {
@@ -36124,7 +36137,7 @@ async function run(deps = exports.defaultDeps) {
                     (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
                 if (narrowed.length === 0) {
                     deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
-                    applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
+                    await applyCarriedGate();
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
                     }
@@ -36193,6 +36206,7 @@ async function run(deps = exports.defaultDeps) {
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, unanchored, sawUsage ? totalUsage : undefined, {
         headSha: pullRequest.headSha || undefined,
         mergeBaseSha: currentMergeBase,
+        unanchoredSeverities: [...new Set(unanchored.map((finding) => finding.severity))],
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -37443,7 +37457,7 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
 /***/ }),
 
 /***/ 7055:
-/***/ ((__unused_webpack_module, exports) => {
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
 
@@ -37456,6 +37470,7 @@ exports.parseInlineSeverity = parseInlineSeverity;
 exports.parseSummaryMarker = parseSummaryMarker;
 exports.replaceSummaryMarkerMergeBase = replaceSummaryMarkerMergeBase;
 exports.renderSummaryBody = renderSummaryBody;
+const types_1 = __nccwpck_require__(6141);
 exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
@@ -37533,6 +37548,7 @@ const SUMMARY_MARKER_RE = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`);
 const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
+const UNANCHORED_FIELD_RE = /:unanchored=([a-z,]+)/i;
 /** Parses the marker written by {@link renderSummaryBody}. */
 function parseSummaryMarker(body) {
     const marker = SUMMARY_MARKER_RE.exec(body);
@@ -37541,9 +37557,21 @@ function parseSummaryMarker(body) {
     }
     const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
     const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
+    const unanchoredRaw = UNANCHORED_FIELD_RE.exec(marker[0])?.[1];
+    const unanchoredSeverities = unanchoredRaw
+        ? [
+            ...new Set(unanchoredRaw
+                .split(',')
+                .map((severity) => severity.toLowerCase())
+                .filter((severity) => (0, types_1.isSeverity)(severity))),
+        ]
+        : undefined;
     return {
         ...(headSha ? { headSha } : {}),
         ...(mergeBaseSha ? { mergeBaseSha } : {}),
+        ...(unanchoredSeverities && unanchoredSeverities.length > 0
+            ? { unanchoredSeverities }
+            : {}),
     };
 }
 /** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
@@ -37563,6 +37591,9 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         `:model=${model}`,
         options.headSha ? `:sha=${options.headSha}` : '',
         options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
+        options.unanchoredSeverities && options.unanchoredSeverities.length > 0
+            ? `:unanchored=${options.unanchoredSeverities.join(',')}`
+            : '',
     ].join('');
     lines.push(`${exports.MARKER_SUMMARY}${marker} -->`);
     lines.push('');

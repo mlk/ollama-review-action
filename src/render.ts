@@ -1,4 +1,4 @@
-import { Finding, Severity, TokenUsage } from './types';
+import { Finding, isSeverity, Severity, TokenUsage } from './types';
 
 export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -87,12 +87,15 @@ const SUMMARY_MARKER_RE = new RegExp(`${MARKER_SUMMARY}[^>]*-->`);
 const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
+const UNANCHORED_FIELD_RE = /:unanchored=([a-z,]+)/i;
 
 export interface SummaryMarker {
   /** Head commit the previous review covered, if recorded. */
   headSha?: string;
   /** Merge base between the base branch and that head, if recorded. */
   mergeBaseSha?: string;
+  /** Severities of unanchored findings from that review, if recorded. */
+  unanchoredSeverities?: Severity[];
 }
 
 /** Parses the marker written by {@link renderSummaryBody}. */
@@ -103,9 +106,23 @@ export function parseSummaryMarker(body: string): SummaryMarker {
   }
   const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
   const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
+  const unanchoredRaw = UNANCHORED_FIELD_RE.exec(marker[0])?.[1];
+  const unanchoredSeverities = unanchoredRaw
+    ? [
+        ...new Set(
+          unanchoredRaw
+            .split(',')
+            .map((severity) => severity.toLowerCase())
+            .filter((severity): severity is Severity => isSeverity(severity)),
+        ),
+      ]
+    : undefined;
   return {
     ...(headSha ? { headSha } : {}),
     ...(mergeBaseSha ? { mergeBaseSha } : {}),
+    ...(unanchoredSeverities && unanchoredSeverities.length > 0
+      ? { unanchoredSeverities }
+      : {}),
   };
 }
 
@@ -126,6 +143,8 @@ export interface SummaryBodyOptions {
   headSha?: string;
   /** Merge base of the comparison this review covers. Recorded so base rewrites/retargets are detected. */
   mergeBaseSha?: string;
+  /** Severities of unanchored findings, recorded so early-return gates still see them. */
+  unanchoredSeverities?: Severity[];
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
 }
@@ -144,6 +163,9 @@ export function renderSummaryBody(
     `:model=${model}`,
     options.headSha ? `:sha=${options.headSha}` : '',
     options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
+    options.unanchoredSeverities && options.unanchoredSeverities.length > 0
+      ? `:unanchored=${options.unanchoredSeverities.join(',')}`
+      : '',
   ].join('');
   lines.push(`${MARKER_SUMMARY}${marker} -->`);
   lines.push('');
