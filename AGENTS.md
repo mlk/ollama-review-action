@@ -175,24 +175,30 @@ line GitHub rejects makes the whole review fail with a 422.
 
 ### Writing AGENTS.md rules
 
-`AGENTS.md` is loaded into the reviewer's context on every release, so write rules the same way
-you want code and README claims written:
+`AGENTS.md` is loaded into the reviewer's context on every release that includes `context_files`,
+so write rules the same way you want code and README claims written:
 
-- Put one unambiguous requirement per bullet. Do not stack `must`, `should`, and `or`, or offer
-  alternatives unless both are genuinely intended. If an option exists only for compatibility
-  with the currently pinned release, label it as a temporary caveat rather than a free choice.
-- Do not let bullets or sections contradict each other. When adding a timelessness, caveat, or
-  exception rule, audit the rest of this file in the same change and make the exception
-  explicit where the conflicting rule lives.
-- Prefer concrete examples to abstract phrasing. For rules about flags, guards, or conditions,
-  name a real input and state what the test must assert (for example: `review_drafts: true`
-  must assert the same model calls, posted comments, and outputs as the normal-path test).
-- Keep terminology exact. The tag `v1` is moved; the pins PR moves the pinned SHAs; an
-  immutable SHA is never "moved". Reference numbered release steps instead of paraphrasing them.
+- State one unambiguous requirement per bullet.
+- Do not combine `must`, `should`, and `or`, or offer alternatives unless both are genuinely
+  intended.
+- If an option exists only for compatibility with the currently pinned release, label it as a
+  temporary caveat rather than a free choice.
+- Do not let bullets or sections contradict each other.
+- When adding a rule that states something holds indefinitely, a caveat, or an exception, audit
+  the rest of this file in the same change and make the exception explicit where the conflicting
+  rule lives.
+- Prefer concrete examples to abstract phrasing.
+- For rules about flags, guards, or conditions, name a real input and state what the test must
+  assert (for example: `review_drafts: true` must assert the same model calls, posted comments,
+  and outputs as the normal-path test).
+- Keep terminology exact: the tag `v1` is moved; the pins PR moves the pinned SHAs; an immutable
+  SHA is never "moved".
+- Reference numbered release steps instead of paraphrasing them.
 - Do not write transition-scoped or time-bound statements as standing rules ("until the next
-  pins PR", "the pinned SHA predates X"). State the lasting reason instead. If a temporary
-  caveat is unavoidable, give it a concrete removal owner/step (for example the release pins PR)
-  so it cannot go stale, and note the exception where a timelessness rule is stated.
+  pins PR", "the pinned SHA predates X"); state the lasting reason instead.
+- If a temporary caveat is unavoidable, give it a concrete removal owner/step (for example
+  release step 2, the pins PR) so it cannot go stale.
+- Note the exception wherever the rule stating something holds indefinitely is written.
 - If a new convention creates an immediate requirement for the repository (for example a README
   note about behavior missing from the currently pinned release), satisfy it in the same PR or
   open a follow-up issue; do not leave the convention born unmet.
