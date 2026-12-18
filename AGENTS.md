@@ -208,8 +208,10 @@ and say why the rest does not apply.
   library, and fakes stay minimal on purpose.
 - Tests that touch `github.context.payload` or `GITHUB_REF` save and restore them in the same
   `describe`/test block that mutates them, even when an outer `beforeEach` resets them.
-- When a flag enables the normal path, assert the same observable behavior as the normal-path
-  sibling (model calls, posted comments, outputs).
+- When a flag routes an otherwise-skipped case onto the normal path (for example
+  `review_drafts: true` reviewing drafts like ready ones), its test must assert the same
+  observable behavior as the existing normal-path test (model calls, posted comments,
+  outputs).
 - Tests must not hit the network, the clock or the filesystem.
 
 ## Traps

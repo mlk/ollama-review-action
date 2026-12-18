@@ -140,6 +140,8 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding reached the `fail_on` threshold. |
 
+On the currently pinned release, `summary`, `findings_count`, and `comment_id` are left unset when a run exits early (for example when there are no changed files); the next pins PR removes this note.
+
 ## Blocking a pull request
 
 ```yaml
