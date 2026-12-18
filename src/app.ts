@@ -106,7 +106,10 @@ function describeFailSources(sources: FailSource[]): string {
     unanchored: 'unanchored',
     carried: 'carried-over inline',
   };
-  return `${sources.map((source) => labels[source]).join(' and ')} findings`;
+  const sourceLabels = sources.map((source) => labels[source]);
+  return `${sourceLabels.slice(0, -1).join(', ')} and ${
+    sourceLabels[sourceLabels.length - 1]
+  } findings`;
 }
 
 export async function run(deps: Deps = defaultDeps): Promise<void> {
@@ -144,20 +147,33 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
 
   let previous: Awaited<ReturnType<typeof fetchPreviousReviewMarker>>;
-  try {
-    previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
-  } catch (error) {
-    deps.warning(`Could not read the previous review marker: ${(error as Error).message}`);
-  }
+  let previousLoaded = false;
+  let previousError: Error | undefined;
+  const loadPrevious = async (): Promise<void> => {
+    if (previousLoaded) {
+      return;
+    }
+    previousLoaded = true;
+    try {
+      previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
+    } catch (error) {
+      previousError = error as Error;
+      deps.warning(`Could not read the previous review marker: ${previousError.message}`);
+    }
+  };
 
   const applyCarriedGate = async (): Promise<void> => {
+    await loadPrevious();
     const carried = failCandidates(
       await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
       'carried',
     );
     const unanchoredCandidates =
-      config.failOnUnanchored && previous?.unanchoredSeverities
-        ? failCandidates(previous.unanchoredSeverities, 'unanchored')
+      config.failOnUnanchored && previous?.unanchoredFindings
+        ? failCandidates(
+            previous.unanchoredFindings.map((finding) => finding.severity),
+            'unanchored',
+          )
         : [];
     applyFailGate([...carried, ...unanchoredCandidates]);
   };
@@ -193,7 +209,12 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   }
 
   if (config.incremental) {
-    if (!previous) {
+    await loadPrevious();
+    if (previousError) {
+      deps.info(
+        `Could not read the previous review marker (${previousError.message}) - doing a full review.`,
+      );
+    } else if (!previous) {
       deps.info('No previous review found for this pull request - doing a full review.');
     } else if (!previous.headSha || !previous.mergeBaseSha) {
       const field = !previous.headSha ? 'head SHA' : 'merge base';
@@ -391,18 +412,33 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     summaries.join('\n\n') || 'The model did not return a summary for this pull request.';
   const { anchored, unanchored } = anchorFindings(findings, reviewed);
 
-  deps.info(`${anchored.length} anchored finding(s), ${unanchored.length} unanchored.`);
+  // Paths whose previous inline comments are replaced with this run's findings:
+  // exactly the files that were re-reviewed (plus their old names on renames).
+  const reReviewedPaths = incrementalSince
+    ? new Set(
+        reviewed.flatMap((diff) =>
+          diff.previousPath ? [diff.path, diff.previousPath] : [diff.path],
+        ),
+      )
+    : undefined;
+  const carriedUnanchored =
+    reReviewedPaths && previous?.unanchoredFindings
+      ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+      : [];
+  const allUnanchored = [...carriedUnanchored, ...unanchored];
+
+  deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 
   const body = renderSummaryBody(
     config.model,
     summary,
     anchored,
-    unanchored,
+    allUnanchored,
     sawUsage ? totalUsage : undefined,
     {
       headSha: pullRequest.headSha || undefined,
       mergeBaseSha: currentMergeBase,
-      unanchoredSeverities: [...new Set(unanchored.map((finding) => finding.severity))],
+      unanchoredFindings: allUnanchored,
       ...(incrementalSince
         ? { incremental: { since: incrementalSince, files: reviewed.length } }
         : {}),
@@ -439,15 +475,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       await upsertSummaryComment(octokit, pullRequest.number, body, MARKER_SUMMARY),
     );
 
-    // Paths whose previous inline comments are replaced with this run's findings:
-    // exactly the files that were re-reviewed (plus their old names on renames).
-    const reReviewedPaths = incrementalSince
-      ? new Set(
-          reviewed.flatMap((diff) =>
-            diff.previousPath ? [diff.path, diff.previousPath] : [diff.path],
-          ),
-        )
-      : undefined;
     const result = await replaceInlineComments(
       octokit,
       pullRequest.number,
@@ -484,7 +511,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     ),
     ...(config.failOnUnanchored
       ? failCandidates(
-          unanchored.map((finding) => finding.severity),
+          allUnanchored.map((finding) => finding.severity),
           'unanchored',
         )
       : []),

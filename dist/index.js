@@ -36008,7 +36008,8 @@ function describeFailSources(sources) {
         unanchored: 'unanchored',
         carried: 'carried-over inline',
     };
-    return `${sources.map((source) => labels[source]).join(' and ')} findings`;
+    const sourceLabels = sources.map((source) => labels[source]);
+    return `${sourceLabels.slice(0, -1).join(', ')} and ${sourceLabels[sourceLabels.length - 1]} findings`;
 }
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
@@ -36033,16 +36034,26 @@ async function run(deps = exports.defaultDeps) {
     }
     deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
     let previous;
-    try {
-        previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
-    }
-    catch (error) {
-        deps.warning(`Could not read the previous review marker: ${error.message}`);
-    }
+    let previousLoaded = false;
+    let previousError;
+    const loadPrevious = async () => {
+        if (previousLoaded) {
+            return;
+        }
+        previousLoaded = true;
+        try {
+            previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
+        }
+        catch (error) {
+            previousError = error;
+            deps.warning(`Could not read the previous review marker: ${previousError.message}`);
+        }
+    };
     const applyCarriedGate = async () => {
+        await loadPrevious();
         const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
-        const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredSeverities
-            ? failCandidates(previous.unanchoredSeverities, 'unanchored')
+        const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
+            ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
             : [];
         applyFailGate([...carried, ...unanchoredCandidates]);
     };
@@ -36075,7 +36086,11 @@ async function run(deps = exports.defaultDeps) {
         mergeBaseError = error.message;
     }
     if (config.incremental) {
-        if (!previous) {
+        await loadPrevious();
+        if (previousError) {
+            deps.info(`Could not read the previous review marker (${previousError.message}) - doing a full review.`);
+        }
+        else if (!previous) {
             deps.info('No previous review found for this pull request - doing a full review.');
         }
         else if (!previous.headSha || !previous.mergeBaseSha) {
@@ -36202,11 +36217,20 @@ async function run(deps = exports.defaultDeps) {
     }
     const summary = summaries.join('\n\n') || 'The model did not return a summary for this pull request.';
     const { anchored, unanchored } = (0, github_2.anchorFindings)(findings, reviewed);
-    deps.info(`${anchored.length} anchored finding(s), ${unanchored.length} unanchored.`);
-    const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, unanchored, sawUsage ? totalUsage : undefined, {
+    // Paths whose previous inline comments are replaced with this run's findings:
+    // exactly the files that were re-reviewed (plus their old names on renames).
+    const reReviewedPaths = incrementalSince
+        ? new Set(reviewed.flatMap((diff) => diff.previousPath ? [diff.path, diff.previousPath] : [diff.path]))
+        : undefined;
+    const carriedUnanchored = reReviewedPaths && previous?.unanchoredFindings
+        ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+        : [];
+    const allUnanchored = [...carriedUnanchored, ...unanchored];
+    deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
+    const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         headSha: pullRequest.headSha || undefined,
         mergeBaseSha: currentMergeBase,
-        unanchoredSeverities: [...new Set(unanchored.map((finding) => finding.severity))],
+        unanchoredFindings: allUnanchored,
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -36231,11 +36255,6 @@ async function run(deps = exports.defaultDeps) {
     let carriedSeverities = [];
     if (config.postReview) {
         summaryCommentId = String(await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, body, render_1.MARKER_SUMMARY));
-        // Paths whose previous inline comments are replaced with this run's findings:
-        // exactly the files that were re-reviewed (plus their old names on renames).
-        const reReviewedPaths = incrementalSince
-            ? new Set(reviewed.flatMap((diff) => diff.previousPath ? [diff.path, diff.previousPath] : [diff.path]))
-            : undefined;
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, reReviewedPaths);
         carriedSeverities = result.carriedSeverities;
     }
@@ -36256,7 +36275,7 @@ async function run(deps = exports.defaultDeps) {
     applyFailGate([
         ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
         ...(config.failOnUnanchored
-            ? failCandidates(unanchored.map((finding) => finding.severity), 'unanchored')
+            ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
             : []),
         ...failCandidates(carriedSeverities, 'carried'),
     ]);
@@ -37548,7 +37567,41 @@ const SUMMARY_MARKER_RE = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`);
 const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
-const UNANCHORED_FIELD_RE = /:unanchored=([a-z,]+)/i;
+const UNANCHORED_FIELD_RE = /:unanchored=([A-Za-z0-9_-]+)/;
+function parseUnanchoredFindings(raw) {
+    try {
+        const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+        if (!Array.isArray(parsed)) {
+            return undefined;
+        }
+        const findings = [];
+        for (const item of parsed) {
+            if (item === null || typeof item !== 'object') {
+                continue;
+            }
+            const record = item;
+            if (typeof record.path !== 'string' ||
+                typeof record.line !== 'number' ||
+                typeof record.title !== 'string' ||
+                typeof record.body !== 'string' ||
+                typeof record.severity !== 'string' ||
+                !(0, types_1.isSeverity)(record.severity)) {
+                continue;
+            }
+            findings.push({
+                path: record.path,
+                line: record.line,
+                severity: record.severity,
+                title: record.title,
+                body: record.body,
+            });
+        }
+        return findings;
+    }
+    catch {
+        return undefined;
+    }
+}
 /** Parses the marker written by {@link renderSummaryBody}. */
 function parseSummaryMarker(body) {
     const marker = SUMMARY_MARKER_RE.exec(body);
@@ -37558,20 +37611,13 @@ function parseSummaryMarker(body) {
     const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
     const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
     const unanchoredRaw = UNANCHORED_FIELD_RE.exec(marker[0])?.[1];
-    const unanchoredSeverities = unanchoredRaw
-        ? [
-            ...new Set(unanchoredRaw
-                .split(',')
-                .map((severity) => severity.toLowerCase())
-                .filter((severity) => (0, types_1.isSeverity)(severity))),
-        ]
+    const unanchoredFindings = unanchoredRaw
+        ? parseUnanchoredFindings(unanchoredRaw)
         : undefined;
     return {
         ...(headSha ? { headSha } : {}),
         ...(mergeBaseSha ? { mergeBaseSha } : {}),
-        ...(unanchoredSeverities && unanchoredSeverities.length > 0
-            ? { unanchoredSeverities }
-            : {}),
+        ...(unanchoredFindings && unanchoredFindings.length > 0 ? { unanchoredFindings } : {}),
     };
 }
 /** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
@@ -37587,12 +37633,19 @@ function replaceSummaryMarkerMergeBase(body, mergeBaseSha) {
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];
+    const unanchoredFindings = options.unanchoredFindings?.map((finding) => ({
+        path: finding.path,
+        line: finding.line,
+        severity: finding.severity,
+        title: finding.title,
+        body: finding.body,
+    }));
     const marker = [
         `:model=${model}`,
         options.headSha ? `:sha=${options.headSha}` : '',
         options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
-        options.unanchoredSeverities && options.unanchoredSeverities.length > 0
-            ? `:unanchored=${options.unanchoredSeverities.join(',')}`
+        unanchoredFindings && unanchoredFindings.length > 0
+            ? `:unanchored=${Buffer.from(JSON.stringify(unanchoredFindings), 'utf8').toString('base64url')}`
             : '',
     ].join('');
     lines.push(`${exports.MARKER_SUMMARY}${marker} -->`);
