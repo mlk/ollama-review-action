@@ -62,27 +62,68 @@ function addChangedPaths(
   }
 }
 
-function worstSeverity(severities: Severity[]): Severity | undefined {
+type FailSource = 'anchored' | 'unanchored' | 'carried';
+
+interface FailCandidate {
+  severity: Severity;
+  source: FailSource;
+}
+
+function failCandidates(severities: Severity[], source: FailSource): FailCandidate[] {
+  return severities.map((severity) => ({ severity, source }));
+}
+
+function worstCandidate(
+  candidates: FailCandidate[],
+): { severity: Severity; sources: FailSource[] } | undefined {
   let worst: Severity | undefined;
-  for (const severity of severities) {
-    if (!worst || SEVERITIES.indexOf(severity) > SEVERITIES.indexOf(worst)) {
-      worst = severity;
+  const sources = new Set<FailSource>();
+  for (const candidate of candidates) {
+    if (!worst || SEVERITIES.indexOf(candidate.severity) > SEVERITIES.indexOf(worst)) {
+      worst = candidate.severity;
+      sources.clear();
+      sources.add(candidate.source);
+    } else if (candidate.severity === worst) {
+      sources.add(candidate.source);
     }
   }
-  return worst;
+  return worst ? { severity: worst, sources: [...sources] } : undefined;
+}
+
+function describeFailSources(sources: FailSource[]): string {
+  if (sources.length === 1) {
+    switch (sources[0]) {
+      case 'anchored':
+        return 'an anchored finding';
+      case 'unanchored':
+        return 'an unanchored finding';
+      case 'carried':
+        return 'a carried-over inline finding';
+    }
+  }
+  const labels: Record<FailSource, string> = {
+    anchored: 'anchored',
+    unanchored: 'unanchored',
+    carried: 'carried-over inline',
+  };
+  return `${sources.map((source) => labels[source]).join(' and ')} findings`;
 }
 
 export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
 
-  const applyFailGate = (severities: Severity[]): void => {
-    const worst = worstSeverity(severities);
+  const applyFailGate = (candidates: FailCandidate[]): void => {
+    const worst = worstCandidate(candidates);
     const failed =
-      worst !== undefined && config.failOn !== 'none' && meetsThreshold(worst, config.failOn);
+      worst !== undefined && config.failOn !== 'none' && meetsThreshold(worst.severity, config.failOn);
     deps.setOutput('failed', failed ? 'true' : 'false');
     if (failed && worst) {
-      deps.setFailed(`The review found a ${worst} severity issue (fail_on=${config.failOn}).`);
+      deps.setFailed(
+        `The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(
+          worst.sources,
+        )}.`,
+      );
     }
   };
 
@@ -105,14 +146,24 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {
     deps.info('No changed files to review.');
-    applyFailGate(await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE));
+    applyFailGate(
+      failCandidates(
+        await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+        'carried',
+      ),
+    );
     return;
   }
 
   const selected = selectFiles(files, config.excludePaths, config.maxFiles);
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
-    applyFailGate(await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE));
+    applyFailGate(
+      failCandidates(
+        await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+        'carried',
+      ),
+    );
     return;
   }
 
@@ -158,7 +209,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
         applyFailGate(
-          await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+          failCandidates(
+            await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+            'carried',
+          ),
         );
         return;
       }
@@ -235,7 +289,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
           applyFailGate(
-            await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+            failCandidates(
+              await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+              'carried',
+            ),
           );
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
@@ -421,5 +478,17 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.setOutput('findings_count', anchored.length);
   deps.setOutput('comment_id', summaryCommentId);
 
-  applyFailGate([...anchored.map((finding) => finding.severity), ...carriedSeverities]);
+  applyFailGate([
+    ...failCandidates(
+      anchored.map((finding) => finding.severity),
+      'anchored',
+    ),
+    ...(config.failOnUnanchored
+      ? failCandidates(
+          unanchored.map((finding) => finding.severity),
+          'unanchored',
+        )
+      : []),
+    ...failCandidates(carriedSeverities, 'carried'),
+  ]);
 }

@@ -35974,24 +35974,51 @@ function addChangedPaths(changedPaths, files) {
         }
     }
 }
-function worstSeverity(severities) {
+function failCandidates(severities, source) {
+    return severities.map((severity) => ({ severity, source }));
+}
+function worstCandidate(candidates) {
     let worst;
-    for (const severity of severities) {
-        if (!worst || types_1.SEVERITIES.indexOf(severity) > types_1.SEVERITIES.indexOf(worst)) {
-            worst = severity;
+    const sources = new Set();
+    for (const candidate of candidates) {
+        if (!worst || types_1.SEVERITIES.indexOf(candidate.severity) > types_1.SEVERITIES.indexOf(worst)) {
+            worst = candidate.severity;
+            sources.clear();
+            sources.add(candidate.source);
+        }
+        else if (candidate.severity === worst) {
+            sources.add(candidate.source);
         }
     }
-    return worst;
+    return worst ? { severity: worst, sources: [...sources] } : undefined;
+}
+function describeFailSources(sources) {
+    if (sources.length === 1) {
+        switch (sources[0]) {
+            case 'anchored':
+                return 'an anchored finding';
+            case 'unanchored':
+                return 'an unanchored finding';
+            case 'carried':
+                return 'a carried-over inline finding';
+        }
+    }
+    const labels = {
+        anchored: 'anchored',
+        unanchored: 'unanchored',
+        carried: 'carried-over inline',
+    };
+    return `${sources.map((source) => labels[source]).join(' and ')} findings`;
 }
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
     const octokit = deps.getOctokit(config.token);
-    const applyFailGate = (severities) => {
-        const worst = worstSeverity(severities);
-        const failed = worst !== undefined && config.failOn !== 'none' && (0, types_1.meetsThreshold)(worst, config.failOn);
+    const applyFailGate = (candidates) => {
+        const worst = worstCandidate(candidates);
+        const failed = worst !== undefined && config.failOn !== 'none' && (0, types_1.meetsThreshold)(worst.severity, config.failOn);
         deps.setOutput('failed', failed ? 'true' : 'false');
         if (failed && worst) {
-            deps.setFailed(`The review found a ${worst} severity issue (fail_on=${config.failOn}).`);
+            deps.setFailed(`The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(worst.sources)}.`);
         }
     };
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
@@ -36008,13 +36035,13 @@ async function run(deps = exports.defaultDeps) {
     const files = await (0, github_2.fetchChangedFiles)(octokit, pullRequest.number);
     if (files.length === 0) {
         deps.info('No changed files to review.');
-        applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+        applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
         return;
     }
     const selected = (0, select_1.selectFiles)(files, config.excludePaths, config.maxFiles);
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
-        applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+        applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
         return;
     }
     // Narrow to the files that changed since the last review, so a synchronize
@@ -36052,7 +36079,7 @@ async function run(deps = exports.defaultDeps) {
             const changedPaths = new Set();
             if (!mergeBaseMoved && !headChanged) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
-                applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
                 return;
             }
             const tryCompare = async (from, to, describe) => {
@@ -36097,7 +36124,7 @@ async function run(deps = exports.defaultDeps) {
                     (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
                 if (narrowed.length === 0) {
                     deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
-                    applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                    applyFailGate(failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried'));
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
                     }
@@ -36212,7 +36239,13 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('summary', summary);
     deps.setOutput('findings_count', anchored.length);
     deps.setOutput('comment_id', summaryCommentId);
-    applyFailGate([...anchored.map((finding) => finding.severity), ...carriedSeverities]);
+    applyFailGate([
+        ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
+        ...(config.failOnUnanchored
+            ? failCandidates(unanchored.map((finding) => finding.severity), 'unanchored')
+            : []),
+        ...failCandidates(carriedSeverities, 'carried'),
+    ]);
 }
 
 
@@ -36359,6 +36392,7 @@ function loadConfig() {
         temperature,
         profile: profileRaw,
         failOn: failOnRaw,
+        failOnUnanchored: getBoolInput('fail_on_unanchored', true),
         postReview: getBoolInput('post_review', true),
         incremental: getBoolInput('incremental', true),
         reviewDrafts: getBoolInput('review_drafts', false),

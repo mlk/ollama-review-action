@@ -71,6 +71,7 @@ function config(overrides: Partial<Config> = {}): Config {
     temperature: 0.2,
     profile: 'default',
     failOn: 'none',
+    failOnUnanchored: true,
     postReview: true,
     incremental: true,
     reviewDrafts: false,
@@ -310,6 +311,23 @@ describe('run', () => {
     assert.equal(recorded.summaries.length, 1);
   });
 
+  const unanchoredChat = (severity: string) => ({
+    chat: async () => ({
+      content: JSON.stringify({
+        summary: 'Found an unanchored issue.',
+        findings: [
+          {
+            path: 'src/not-in-diff.ts',
+            line: 10,
+            severity,
+            title: 'Outside the diff',
+            body: 'This finding could not be anchored.',
+          },
+        ],
+      }),
+    }),
+  });
+
   it('fails the job when a finding reaches the fail_on threshold', async () => {
     await run(
       deps(
@@ -322,6 +340,104 @@ describe('run', () => {
     assert.equal(recorded.outputs.failed, 'true');
     assert.equal(recorded.failures.length, 1);
     assert.match(recorded.failures[0] ?? '', /major severity issue/);
+    assert.match(recorded.failures[0] ?? '', /anchored finding/);
+  });
+
+  it('fails the job when an unanchored finding reaches the fail_on threshold', async () => {
+    await run(
+      deps(
+        recorded,
+        { ...unanchoredChat('critical'), loadConfig: () => config({ failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_count, 0);
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /critical severity issue/);
+    assert.match(recorded.failures[0] ?? '', /unanchored finding/);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /Other observations/);
+    assert.match(String(summary?.body), /Outside the diff/);
+  });
+
+  it('does not fail when an unanchored finding is below the fail_on threshold', async () => {
+    await run(
+      deps(
+        recorded,
+        { ...unanchoredChat('minor'), loadConfig: () => config({ failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.failures.length, 0);
+    assert.match(String(recorded.summaries[0]), /Outside the diff/);
+  });
+
+  it('ignores unanchored findings for fail_on when fail_on_unanchored is false', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          ...unanchoredChat('critical'),
+          loadConfig: () => config({ failOn: 'critical', failOnUnanchored: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.failures.length, 0);
+    assert.match(String(recorded.summaries[0]), /Outside the diff/);
+  });
+
+  it('still fails on anchored findings when fail_on_unanchored is false', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ failOn: 'major', failOnUnanchored: false }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /anchored finding/);
+  });
+
+  it('names both anchored and unanchored sources when both reach the threshold', async () => {
+    const bothChat = {
+      chat: async () => ({
+        content: JSON.stringify({
+          summary: 'Found issues.',
+          findings: [
+            {
+              path: 'src/app.ts',
+              line: 2,
+              severity: 'major',
+              title: 'Anchored issue',
+              body: 'In the diff.',
+            },
+            {
+              path: 'src/not-in-diff.ts',
+              line: 10,
+              severity: 'major',
+              title: 'Unanchored issue',
+              body: 'Not in the diff.',
+            },
+          ],
+        }),
+      }),
+    };
+
+    await run(
+      deps(recorded, { ...bothChat, loadConfig: () => config({ failOn: 'major' }) }, oneFile),
+    );
+
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.match(recorded.failures[0] ?? '', /anchored and unanchored findings/);
   });
 
   it('does not fail when nothing reaches the threshold', async () => {
