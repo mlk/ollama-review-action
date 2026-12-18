@@ -124,9 +124,10 @@ before pushing:
   reads or writes a marker/comment, a no-op or early-return path must not leave a stale marker
   that causes repeated work or the wrong review scope on the next run. Update the marker when
   the baseline moves, even if there is nothing new to review. A skip/early-return path must
-  either set the documented action outputs to neutral values (`summary=''`,
-  `findings_count=0`, `comment_id=''`, `failed=false`) and have tests pin the full outputs
-  object, or leave the outputs unset and document that in the README's Outputs table.
+  set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
+  `comment_id=''`, `failed=false`), and its tests must pin the full outputs object. If the
+  currently pinned release leaves outputs unset on a skip path, document that in the README's
+  Outputs table until the next pins PR - do not add new unset paths.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any
   banner claiming work is starting. Log each failure once, at the point that decides the
   fallback. Say whether this run or the next run falls back, and name the actual
