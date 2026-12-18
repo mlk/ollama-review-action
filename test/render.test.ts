@@ -180,6 +180,52 @@ describe('renderSummaryBody', () => {
     });
   });
 
+  it('deduplicates and caps unanchored findings stored in the marker', () => {
+    const critical = finding({
+      path: 'src/critical.ts',
+      line: 1,
+      severity: 'critical',
+      title: 'Critical issue',
+      body: 'x'.repeat(1000),
+    });
+    const duplicate = finding({
+      path: 'src/critical.ts',
+      line: 1,
+      severity: 'minor',
+      title: 'Critical issue',
+      body: 'duplicate title',
+    });
+    const nits = Array.from({ length: 100 }, (_, index) =>
+      finding({
+        path: `src/nit-${index}.ts`,
+        line: 1,
+        severity: 'nit',
+        title: `Nit ${index}`,
+        body: 'y'.repeat(1000),
+      }),
+    );
+
+    const body = renderSummaryBody('glm-5.3', 's', [], [critical, duplicate, ...nits], undefined, {
+      unanchoredFindings: [critical, duplicate, ...nits],
+    });
+
+    const marker = /<!-- ollama-review-action:summary[^>]*-->/.exec(body)?.[0] ?? '';
+    const payload = /:unanchored=([A-Za-z0-9_-]+)/.exec(marker)?.[1] ?? '';
+    const stored = parseSummaryMarker(body).unanchoredFindings ?? [];
+
+    assert.ok(payload.length <= 8000);
+    assert.ok(stored.length < 101);
+    assert.ok(stored.some((entry) => entry.severity === 'critical'));
+    assert.equal(
+      stored.filter((entry) => entry.path === 'src/critical.ts').length,
+      1,
+    );
+    for (const entry of stored) {
+      assert.ok(entry.body.length <= 500);
+      assert.ok(entry.title.length <= 120);
+    }
+  });
+
   it('adds an incremental note when only some files were reviewed', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
       headSha: 'abc1234def',

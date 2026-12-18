@@ -1,4 +1,4 @@
-import { Finding, isSeverity, Severity, TokenUsage } from './types';
+import { Finding, isSeverity, SEVERITIES, Severity, TokenUsage } from './types';
 
 export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -88,6 +88,9 @@ const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
 const UNANCHORED_FIELD_RE = /:unanchored=([A-Za-z0-9_-]+)/;
+const MAX_UNANCHORED_TITLE_CHARS = 120;
+const MAX_UNANCHORED_BODY_CHARS = 500;
+const MAX_UNANCHORED_MARKER_CHARS = 8_000;
 
 export interface SummaryMarker {
   /** Head commit the previous review covered, if recorded. */
@@ -132,6 +135,51 @@ function parseUnanchoredFindings(raw: string): Finding[] | undefined {
   } catch {
     return undefined;
   }
+}
+
+function truncateMarkerText(value: string, maxChars: number): string {
+  if (value.length <= maxChars) {
+    return value;
+  }
+  return `${value.slice(0, maxChars - 3)}...`;
+}
+
+function prepareUnanchoredForMarker(findings: Finding[]): Finding[] | undefined {
+  const byKey = new Map<string, Finding>();
+  for (const finding of findings) {
+    const prepared: Finding = {
+      path: finding.path,
+      line: finding.line,
+      severity: finding.severity,
+      title: truncateMarkerText(finding.title, MAX_UNANCHORED_TITLE_CHARS),
+      body: truncateMarkerText(finding.body, MAX_UNANCHORED_BODY_CHARS),
+    };
+    const key = `${prepared.path}\u0000${prepared.title}`;
+    const existing = byKey.get(key);
+    if (
+      !existing ||
+      SEVERITIES.indexOf(prepared.severity) >= SEVERITIES.indexOf(existing.severity)
+    ) {
+      byKey.set(key, prepared);
+    }
+  }
+
+  const kept = [...byKey.values()];
+  const encodedLength = (items: Finding[]): number =>
+    Buffer.from(JSON.stringify(items), 'utf8').toString('base64url').length;
+  while (kept.length > 0 && encodedLength(kept) > MAX_UNANCHORED_MARKER_CHARS) {
+    let lowestIndex = 0;
+    for (let index = 1; index < kept.length; index += 1) {
+      if (
+        SEVERITIES.indexOf(kept[index]!.severity) <
+        SEVERITIES.indexOf(kept[lowestIndex]!.severity)
+      ) {
+        lowestIndex = index;
+      }
+    }
+    kept.splice(lowestIndex, 1);
+  }
+  return kept.length > 0 ? kept : undefined;
 }
 
 /** Parses the marker written by {@link renderSummaryBody}. */
@@ -186,13 +234,9 @@ export function renderSummaryBody(
 ): string {
   const lines: string[] = [];
 
-  const unanchoredFindings = options.unanchoredFindings?.map((finding) => ({
-    path: finding.path,
-    line: finding.line,
-    severity: finding.severity,
-    title: finding.title,
-    body: finding.body,
-  }));
+  const unanchoredFindings = options.unanchoredFindings
+    ? prepareUnanchoredForMarker(options.unanchoredFindings)
+    : undefined;
   const marker = [
     `:model=${model}`,
     options.headSha ? `:sha=${options.headSha}` : '',

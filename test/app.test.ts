@@ -493,6 +493,20 @@ describe('run', () => {
     assert.match(recorded.failures[0] ?? '', /unanchored finding/);
   });
 
+  it('logs degraded fail gate when the previous marker cannot be read on an early return', async () => {
+    const logs: string[] = [];
+    const seed = { issueCommentsError: new Error('comments API failed') };
+
+    await run(
+      deps(recorded, { info: (message) => logs.push(message) }, [], {}, seed),
+    );
+
+    assert.equal(recorded.outputs.failed, 'false');
+    assert.ok(
+      logs.some((line) => /Persisted unanchored findings could not be read.*not counted toward fail_on/i.test(line)),
+    );
+  });
+
   it('ignores persisted unanchored findings when fail_on_unanchored is false', async () => {
     const unanchoredPayload = Buffer.from(
       JSON.stringify([
@@ -1287,6 +1301,7 @@ describe('run', () => {
       assert.ok(
         logs.some((line) => /Could not read the previous review marker.*full review/i.test(line)),
       );
+      assert.equal(recorded.warnings.length, 0);
     });
 
     it('preserves anchored, unanchored and carried-over sources in the failure log', async () => {
@@ -1375,6 +1390,52 @@ describe('run', () => {
       const summary = recorded.updated[0];
       assert.match(String(summary?.body), /Old unanchored/);
       assert.match(String(summary?.body), /:unanchored=[A-Za-z0-9_-]+/);
+    });
+
+    it('deduplicates a re-reported carried unanchored finding', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'critical',
+            title: 'Repeated issue',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const repeatedChat = {
+        chat: async () => ({
+          content: JSON.stringify({
+            summary: 'Repeated.',
+            findings: [
+              {
+                path: 'src/other.ts',
+                line: 4,
+                severity: 'critical',
+                title: 'Repeated issue',
+                body: 'Still applies.',
+              },
+            ],
+          }),
+        }),
+      };
+
+      await run(
+        deps(recorded, { ...repeatedChat, loadConfig: () => config({ failOn: 'critical' }) }, twoFiles, {}, seed),
+      );
+
+      const summary = recorded.updated[0];
+      const body = String(summary?.body);
+      const payload = /:unanchored=([A-Za-z0-9_-]+)/.exec(body)?.[1] ?? '';
+      const stored = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      assert.equal(stored.length, 1);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {

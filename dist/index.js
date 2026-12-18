@@ -36046,11 +36046,13 @@ async function run(deps = exports.defaultDeps) {
         }
         catch (error) {
             previousError = error;
-            deps.warning(`Could not read the previous review marker: ${previousError.message}`);
         }
     };
     const applyCarriedGate = async () => {
         await loadPrevious();
+        if (previousError) {
+            deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
+        }
         const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
         const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
             ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
@@ -36225,7 +36227,16 @@ async function run(deps = exports.defaultDeps) {
     const carriedUnanchored = reReviewedPaths && previous?.unanchoredFindings
         ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
         : [];
-    const allUnanchored = [...carriedUnanchored, ...unanchored];
+    const unanchoredByKey = new Map();
+    for (const finding of [...carriedUnanchored, ...unanchored]) {
+        const key = `${finding.path}\u0000${finding.title}`;
+        const existing = unanchoredByKey.get(key);
+        if (!existing ||
+            types_1.SEVERITIES.indexOf(finding.severity) >= types_1.SEVERITIES.indexOf(existing.severity)) {
+            unanchoredByKey.set(key, finding);
+        }
+    }
+    const allUnanchored = [...unanchoredByKey.values()];
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         headSha: pullRequest.headSha || undefined,
@@ -37568,6 +37579,9 @@ const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
 const UNANCHORED_FIELD_RE = /:unanchored=([A-Za-z0-9_-]+)/;
+const MAX_UNANCHORED_TITLE_CHARS = 120;
+const MAX_UNANCHORED_BODY_CHARS = 500;
+const MAX_UNANCHORED_MARKER_CHARS = 8_000;
 function parseUnanchoredFindings(raw) {
     try {
         const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
@@ -37602,6 +37616,43 @@ function parseUnanchoredFindings(raw) {
         return undefined;
     }
 }
+function truncateMarkerText(value, maxChars) {
+    if (value.length <= maxChars) {
+        return value;
+    }
+    return `${value.slice(0, maxChars - 3)}...`;
+}
+function prepareUnanchoredForMarker(findings) {
+    const byKey = new Map();
+    for (const finding of findings) {
+        const prepared = {
+            path: finding.path,
+            line: finding.line,
+            severity: finding.severity,
+            title: truncateMarkerText(finding.title, MAX_UNANCHORED_TITLE_CHARS),
+            body: truncateMarkerText(finding.body, MAX_UNANCHORED_BODY_CHARS),
+        };
+        const key = `${prepared.path}\u0000${prepared.title}`;
+        const existing = byKey.get(key);
+        if (!existing ||
+            types_1.SEVERITIES.indexOf(prepared.severity) >= types_1.SEVERITIES.indexOf(existing.severity)) {
+            byKey.set(key, prepared);
+        }
+    }
+    const kept = [...byKey.values()];
+    const encodedLength = (items) => Buffer.from(JSON.stringify(items), 'utf8').toString('base64url').length;
+    while (kept.length > 0 && encodedLength(kept) > MAX_UNANCHORED_MARKER_CHARS) {
+        let lowestIndex = 0;
+        for (let index = 1; index < kept.length; index += 1) {
+            if (types_1.SEVERITIES.indexOf(kept[index].severity) <
+                types_1.SEVERITIES.indexOf(kept[lowestIndex].severity)) {
+                lowestIndex = index;
+            }
+        }
+        kept.splice(lowestIndex, 1);
+    }
+    return kept.length > 0 ? kept : undefined;
+}
 /** Parses the marker written by {@link renderSummaryBody}. */
 function parseSummaryMarker(body) {
     const marker = SUMMARY_MARKER_RE.exec(body);
@@ -37633,13 +37684,9 @@ function replaceSummaryMarkerMergeBase(body, mergeBaseSha) {
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];
-    const unanchoredFindings = options.unanchoredFindings?.map((finding) => ({
-        path: finding.path,
-        line: finding.line,
-        severity: finding.severity,
-        title: finding.title,
-        body: finding.body,
-    }));
+    const unanchoredFindings = options.unanchoredFindings
+        ? prepareUnanchoredForMarker(options.unanchoredFindings)
+        : undefined;
     const marker = [
         `:model=${model}`,
         options.headSha ? `:sha=${options.headSha}` : '',

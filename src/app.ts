@@ -158,12 +158,16 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
     } catch (error) {
       previousError = error as Error;
-      deps.warning(`Could not read the previous review marker: ${previousError.message}`);
     }
   };
 
   const applyCarriedGate = async (): Promise<void> => {
     await loadPrevious();
+    if (previousError) {
+      deps.info(
+        `Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`,
+      );
+    }
     const carried = failCandidates(
       await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
       'carried',
@@ -425,7 +429,18 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     reReviewedPaths && previous?.unanchoredFindings
       ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
       : [];
-  const allUnanchored = [...carriedUnanchored, ...unanchored];
+  const unanchoredByKey = new Map<string, Finding>();
+  for (const finding of [...carriedUnanchored, ...unanchored]) {
+    const key = `${finding.path}\u0000${finding.title}`;
+    const existing = unanchoredByKey.get(key);
+    if (
+      !existing ||
+      SEVERITIES.indexOf(finding.severity) >= SEVERITIES.indexOf(existing.severity)
+    ) {
+      unanchoredByKey.set(key, finding);
+    }
+  }
+  const allUnanchored = [...unanchoredByKey.values()];
 
   deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 
