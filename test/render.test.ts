@@ -226,6 +226,31 @@ describe('renderFindingBody', () => {
     assert.match(prose, /&lt;!-- unclosed prose/);
   });
 
+  it('escapes a trailing bang so it cannot re-form an image link', () => {
+    const body = renderFindingBody(
+      finding({ body: '!![pixel](https://evil.example/p.png)' }),
+    );
+
+    assert.doesNotMatch(body, /(?<!\\)!\[image: pixel\]/);
+    assert.match(body, /\\!\[image: pixel\]\(https:\/\/evil\.example\/p\.png\)/);
+  });
+
+  it('ignores escaped backticks when finding code spans', () => {
+    const body = renderFindingBody(
+      finding({ body: 'a \\` ![track](https://evil.example/p.png) ` b' }),
+    );
+
+    assert.match(body, /\[image: track\]\(https:\/\/evil\.example\/p\.png\)/);
+    assert.doesNotMatch(body, /`!\[track\]/);
+  });
+
+  it('preserves unclosed HTML comments inside inline code spans', () => {
+    const body = renderFindingBody(finding({ body: 'use `<!--` in templates' }));
+
+    assert.match(body, /use `<!--` in templates/);
+    assert.doesNotMatch(body, /&lt;!--/);
+  });
+
   it('round-trips the severity through the marker', () => {
     const body = renderFindingBody(finding({ severity: 'blocker' }));
     assert.equal(parseInlineSeverity(body), 'blocker');
@@ -458,6 +483,15 @@ describe('renderSummaryBody sanitisation', () => {
     assert.match(body, /\[image: track\]\(https:\/\/evil\.example\/t\.png\)/);
     assert.match(body, /\[image: body img\]\(https:\/\/evil\.example\/b\.png\)/);
     assert.equal((body.match(/<!-- ollama-review-action:summary/g) ?? []).length, 1);
+  });
+
+  it('sanitises unanchored bodies after newline collapsing', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [
+      finding({ body: 'see below\n```\n![pixel](https://evil.example/p.png)' }),
+    ]);
+
+    assert.match(body, /\[image: pixel\]\(https:\/\/evil\.example\/p\.png\)/);
+    assert.doesNotMatch(body, /!\[pixel\]/);
   });
 
   it('clamps unexpected unanchored severities before rendering', () => {

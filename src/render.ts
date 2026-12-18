@@ -45,45 +45,82 @@ function stripActionMarkers(text: string): string {
   return text.replace(ACTION_MARKER_RE, '').replace(ACTION_MARKER_PREFIX_RE, '');
 }
 
+function isEscapedAt(line: string, at: number): boolean {
+  let slashes = 0;
+  while (at - slashes - 1 >= 0 && line[at - slashes - 1] === '\\') {
+    slashes += 1;
+  }
+  return slashes % 2 === 1;
+}
+
+function findCodeSpanRanges(line: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '`') {
+      index += 1;
+      continue;
+    }
+    let ticks = 1;
+    while (line[index + ticks] === '`') {
+      ticks += 1;
+    }
+    if (isEscapedAt(line, index)) {
+      index += ticks;
+      continue;
+    }
+    let close = -1;
+    let search = index + ticks;
+    for (;;) {
+      const candidate = line.indexOf('`'.repeat(ticks), search);
+      if (candidate === -1) {
+        break;
+      }
+      let runEnd = candidate;
+      while (line[runEnd] === '`') {
+        runEnd += 1;
+      }
+      if (runEnd - candidate === ticks && !isEscapedAt(line, candidate)) {
+        close = candidate;
+        break;
+      }
+      search = runEnd;
+    }
+    if (close !== -1) {
+      ranges.push([index, close + ticks]);
+      index = close + ticks;
+    } else {
+      index += ticks;
+    }
+  }
+  return ranges;
+}
+
+function escapeTrailingBangBeforeLink(result: string): string {
+  if (result.endsWith('!') && !result.endsWith('\\!')) {
+    return `${result.slice(0, -1)}\\!`;
+  }
+  return result;
+}
+
 function neutralizeImagesInLine(line: string): string {
+  const ranges = findCodeSpanRanges(line);
+  let rangeIndex = 0;
   let result = '';
   let index = 0;
   while (index < line.length) {
-    if (line[index] === '`') {
-      let ticks = 1;
-      while (line[index + ticks] === '`') {
-        ticks += 1;
-      }
-      const fence = '`'.repeat(ticks);
-      // CommonMark closes a code span only with an equal-length backtick run;
-      // a longer run is literal text and its content still renders as markdown.
-      let close = -1;
-      let search = index + ticks;
-      for (;;) {
-        const candidate = line.indexOf(fence, search);
-        if (candidate === -1) {
-          break;
-        }
-        let end = candidate;
-        while (line[end] === '`') {
-          end += 1;
-        }
-        if (end - candidate === ticks) {
-          close = candidate;
-          break;
-        }
-        search = end;
-      }
-      if (close !== -1) {
-        result += line.slice(index, close + ticks);
-        index = close + ticks;
-        continue;
-      }
+    const range = ranges[rangeIndex];
+    if (range && index === range[0]) {
+      result += line.slice(range[0], range[1]);
+      index = range[1];
+      rangeIndex += 1;
+      continue;
     }
     if (line[index] === '!' && line[index + 1] === '[') {
       const inline = /^!\[([^\]]*)\]\(([^)\n]+)\)/.exec(line.slice(index));
       if (inline) {
         const alt = inline[1] ? `image: ${inline[1]}` : 'image';
+        result = escapeTrailingBangBeforeLink(result);
         result += `[${alt}](${inline[2]})`;
         index += inline[0].length;
         continue;
@@ -91,6 +128,7 @@ function neutralizeImagesInLine(line: string): string {
       const reference = /^!\[([^\]]*)\]\[([^\]]*)\]/.exec(line.slice(index));
       if (reference) {
         const alt = reference[1] ? `image: ${reference[1]}` : 'image';
+        result = escapeTrailingBangBeforeLink(result);
         result += `[${alt}][${reference[2]}]`;
         index += reference[0].length;
         continue;
@@ -148,22 +186,51 @@ function neutralizeExternalImages(text: string): string {
 }
 
 function escapeUnclosedHtmlComments(text: string): string {
+  const mask = new Uint8Array(text.length);
+  let lineStart = 0;
+  for (const line of text.split('\n')) {
+    for (const [start, end] of findCodeSpanRanges(line)) {
+      mask.fill(1, lineStart + start, lineStart + end);
+    }
+    lineStart += line.length + 1;
+  }
   let result = '';
   let index = 0;
   while (index < text.length) {
-    const open = text.indexOf('<!--', index);
-    if (open === -1) {
-      result += text.slice(index);
-      break;
+    if (!mask[index] && text.startsWith('<!--', index)) {
+      let close = -1;
+      let search = index + 4;
+      while (search < text.length) {
+        const candidate = text.indexOf('-->', search);
+        if (candidate === -1) {
+          break;
+        }
+        if (!mask[candidate]) {
+          close = candidate;
+          break;
+        }
+        search = candidate + 3;
+      }
+      if (close === -1) {
+        result += '&lt;!--';
+        index += 4;
+      } else {
+        result += text.slice(index, close + 3);
+        index = close + 3;
+      }
+      continue;
     }
-    const close = text.indexOf('-->', open + 4);
-    if (close === -1) {
-      result += `${text.slice(index, open)}&lt;!--`;
-      index = open + 4;
-    } else {
-      result += text.slice(index, close + 3);
-      index = close + 3;
+    if (mask[index]) {
+      let end = index;
+      while (end < text.length && mask[end]) {
+        end += 1;
+      }
+      result += text.slice(index, end);
+      index = end;
+      continue;
     }
+    result += text[index];
+    index += 1;
   }
   return result;
 }
@@ -426,7 +493,7 @@ export function renderSummaryBody(
     for (const finding of preparedUnanchored.findings) {
       const severity = isSeverity(finding.severity) ? finding.severity : 'minor';
       const title = sanitizeModelText(finding.title);
-      const body = sanitizeModelText(finding.body);
+      const body = sanitizeModelText(finding.body.replace(/\n+/g, ' '));
       const path = sanitizeModelText(finding.path);
       lines.push(
         `- **\`${severity}\`** ${title} - \`${path}\` (line ${finding.line})`,
