@@ -56,7 +56,7 @@ The details in that snippet are worth keeping:
 | Line | Why |
 | --- | --- |
 | `permissions` | The action only needs to read the repo and write to the pull request. Anything broader is a risk if the action is ever compromised. |
-| `if` | Skips pull requests from forks (secrets are withheld there, so the action would fail with no API key). Drafts are skipped by the action itself via `review_drafts` (default `false`); the guard is kept because the pinned SHA predates that input and it avoids starting a runner on every draft push - see `review_drafts` under Inputs. See [Pull requests from forks](#pull-requests-from-forks) to review fork PRs too. |
+| `if` | Skips pull requests from forks (secrets are withheld there, so the action would fail with no API key) and drafts. The action skips drafts itself via `review_drafts` (default `false`) on releases that include it; the condition is kept regardless because it avoids starting a runner on every push to a draft - see `review_drafts` under Inputs. See [Pull requests from forks](#pull-requests-from-forks) to review fork PRs too. |
 | `concurrency` | `synchronize` fires on every push. Without a group, rapid pushes start overlapping runs that post reviews on top of each other. `cancel-in-progress` keeps only the newest one. |
 | `timeout-minutes` | The runner default is 6 hours. A stuck model call should fail in minutes, not hold a runner. |
 | Commit SHA pin | See below. |

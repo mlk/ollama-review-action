@@ -14,9 +14,8 @@ concurrency:
 
 jobs:
   review:
-    # The pinned SHA predates review_drafts, so this guard skips drafts today.
-    # Keep it after the pins PR too: review_drafts: false skips the review, but
-    # the guard also avoids starting a runner on every push to a draft.
+    # Keep this guard even though review_drafts (default false) skips the
+    # review: it also avoids starting a runner on every push to a draft.
     if: >-
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository
