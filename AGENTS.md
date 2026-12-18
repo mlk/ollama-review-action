@@ -87,14 +87,15 @@ Cutting a release is therefore two pull requests plus one tag move:
    ```
 
 2. A pull request that moves both pins (`README.md` and `.github/workflows/self-review.yml`) to the
-   SHA the tag now points at: `gh api repos/{owner}/{repo}/commits/v1 --jq .sha`.
+   SHA the tag now points at (`gh api repos/{owner}/{repo}/commits/v1 --jq .sha`) and removes any
+   pinned-release caveats previously added to the README.
 
 The order matters: tag first, then move the pins, so the pins never point at a commit that is not
 released.
 
 Examples in `README.md` and `.github/workflows/self-review.yml` must stay valid for the
 currently pinned release: never pass inputs or rely on behavior that the pinned SHA does not
-have. Example changes that need a newer release go into the pins PR that moves the SHA, not the
+have. Example changes that need a newer release go into the pins PR (step 2 above), not the
 feature PR.
 
 ### Coverage is a floor, not a target
@@ -127,7 +128,7 @@ before pushing:
   set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
   `comment_id=''`, `failed=false`), and its tests must pin the full outputs object. If the
   currently pinned release leaves outputs unset on a skip path, document that in the README's
-  Outputs table until the next pins PR - do not add new unset paths.
+  Outputs table and make the next pins PR remove the note - do not add new unset paths.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any
   banner claiming work is starting. Log each failure once, at the point that decides the
   fallback. Say whether this run or the next run falls back, and name the actual
