@@ -63,7 +63,7 @@ The runner executes `dist/index.js`, not `src/`. A change under `src/` that is n
 change that does not happen. CI fails when `dist/` is out of date, which catches this, but the
 commit should still contain the rebuilt bundle.
 
-### The pinned SHA has to be moved by hand
+### The pins have to be moved by hand
 
 The action is pinned to a full commit SHA in `README.md` and in `.github/workflows/self-review.yml`.
 A SHA is immutable, which is the point - but it means a new release is not picked up on its own.
@@ -173,6 +173,34 @@ A review comment can only be attached to a line that is part of the diff. `githu
 finding to the nearest valid line, or drops it to the summary. Do not relax that: a comment on a
 line GitHub rejects makes the whole review fail with a 422.
 
+### Writing AGENTS.md rules
+
+`AGENTS.md` is loaded into the reviewer's context whenever `context_files` lists it (the default
+does), so write rules the same way you want code and README claims written:
+
+- State one unambiguous requirement per bullet.
+- Do not stack `must` and `should` in one requirement.
+- Do not offer alternatives unless each one is genuinely acceptable.
+- If an option exists only for compatibility with the currently pinned release, label it as a
+  temporary caveat rather than a free choice.
+- Do not let bullets or sections contradict each other.
+- When adding a rule, a caveat, or an exception, audit the rest of this file in the same change.
+- Make the exception explicit where the conflicting rule lives.
+- Prefer concrete examples to abstract phrasing.
+- For rules about flags, guards, or conditions, use a concrete example, in the style of the
+  `review_drafts` flag-parity bullet under Testing conventions.
+- Keep terminology exact: the tag `v1` is moved; the pins PR moves the pins to the new SHA; a SHA
+  itself is immutable and is never "moved".
+- Reference numbered release steps instead of paraphrasing them.
+- Follow "Keep rationale single-sourced and timeless" under Review-proof: avoid time-bound
+  standing rules.
+- An unavoidable temporary caveat names its removal step (release step 2, the pins PR).
+- If a new convention creates an immediate requirement for the repository (for example a README
+  note about behavior missing from the currently pinned release), satisfy it in the same PR.
+- If that is genuinely not possible, open a follow-up issue, link it from the PR description, and
+  record which PR will resolve it (for example the next pins PR). Do not leave the convention
+  unmet and untracked.
+
 ## Commands
 
 ```bash
@@ -185,7 +213,7 @@ npm run coverage           # The unit tests plus the coverage report and the thr
 npm run build              # Bundle src/main.ts into dist/index.js
 ```
 
-Run `npm run all` before opening a pull request - it runs the lint, typecheck, dead-export check, coverage and build steps that CI also runs. CI additionally verifies the bundle is complete (`verify:bundle`), that `dist/` matches `src/`, and that the pinned action SHA in `README.md` and `.github/workflows/self-review.yml` agree.
+Run `npm run all` before opening a pull request - it runs the lint, typecheck, dead-export check, coverage and build steps that CI also runs. CI additionally verifies the bundle is complete (`verify:bundle`), that `dist/` matches `src/`, that each `context_files` entry in `.github/workflows/self-review.yml` fits within its `context_max_chars` budget, and that the pinned action SHA in `README.md` and `.github/workflows/self-review.yml` agree.
 
 ## Development
 

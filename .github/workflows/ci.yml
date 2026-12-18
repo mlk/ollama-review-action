@@ -41,6 +41,43 @@ jobs:
             exit 1
           fi
 
+      - name: Verify context files fit the self-review context_max_chars budget
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const workflow = fs.readFileSync('.github/workflows/self-review.yml', 'utf8');
+          const limitMatch = workflow.match(/^\s*context_max_chars:\s*['"]?(\d+)['"]?\s*(?:#.*)?$/m);
+          const filesMatch = workflow.match(/^\s*context_files:\s*(.+?)\s*$/m);
+          const missing = [
+            !limitMatch && 'context_max_chars',
+            !filesMatch && 'context_files',
+          ].filter(Boolean);
+          if (missing.length > 0) {
+            console.error(`${missing.join(' and ')} not found in self-review.yml`);
+            process.exit(1);
+          }
+          const limit = Number(limitMatch[1]);
+          const value = filesMatch[1].replace(/\s+#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
+          if (value === 'none') {
+            process.exit(0);
+          }
+          const files = value.split(',').map((file) => file.trim()).filter(Boolean);
+          let failed = false;
+          for (const file of files) {
+            if (!fs.existsSync(file)) {
+              console.error(`${file} is listed in context_files but does not exist.`);
+              failed = true;
+              continue;
+            }
+            const chars = fs.readFileSync(file, 'utf8').length;
+            if (chars > limit) {
+              console.error(`${file} has ${chars} characters, exceeding context_max_chars (${limit}) in self-review.yml.`);
+              failed = true;
+            }
+          }
+          if (failed) process.exit(1);
+          NODE
+
       - name: Verify the pinned action SHA is consistent
         run: |
           readme_sha=$(grep -oE 'ollama-review-action@[0-9a-f]{40}' README.md | head -1 | cut -d@ -f2)
