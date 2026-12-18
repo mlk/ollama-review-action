@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { extractJsonObject, parseReview, parseVerifiedFindings } from '../src/parse';
+import { extractJsonObject, parseKeptIndices, parseReview } from '../src/parse';
 import { meetsThreshold } from '../src/types';
 
 describe('extractJsonObject', () => {
@@ -142,35 +142,18 @@ describe('meetsThreshold', () => {
   });
 });
 
-describe('parseVerifiedFindings', () => {
-  it('parses an object with a findings array', () => {
-    const findings = parseVerifiedFindings(
-      JSON.stringify({
-        findings: [
-          {
-            path: 'src/app.ts',
-            line: 2,
-            severity: 'major',
-            title: 'Kept',
-            body: 'Supported.',
-          },
-        ],
-      }),
-    );
+describe('parseKeptIndices', () => {
+  it('parses a kept array of indices, ignoring out-of-range entries and deduplicating', () => {
+    const kept = parseKeptIndices('{"kept": [2, "1", 2, 0, 9, "x"]}', 2);
 
-    assert.equal(findings.length, 1);
-    assert.equal(findings[0]?.title, 'Kept');
+    assert.deepEqual(kept, [1, 2]);
   });
 
-  it('accepts a bare array of kept findings', () => {
-    const findings = parseVerifiedFindings(
-      JSON.stringify([{ path: 'src/app.ts', line: 2, severity: 'minor', title: 'Kept', body: 'ok' }]),
-    );
-
-    assert.equal(findings.length, 1);
+  it('accepts a bare array of kept indices', () => {
+    assert.deepEqual(parseKeptIndices('[1]', 3), [1]);
   });
 
-  it('throws when the response has no findings array', () => {
-    assert.throws(() => parseVerifiedFindings('{"kept": []}'), /findings array/);
+  it('throws when the response has no kept array', () => {
+    assert.throws(() => parseKeptIndices('{"findings": []}', 3), /kept array/);
   });
 });

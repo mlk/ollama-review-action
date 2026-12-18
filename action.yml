@@ -110,10 +110,9 @@ inputs:
     required: false
     default: 'false'
   verify:
-    description: |
-      Run a second self-critique pass at temperature 0 that drops any finding the
-      diff does not support. Defaults to "false". If verification fails, the
-      original findings are kept and a warning is logged.
+    description: >
+      Run a second temperature-0 pass that drops findings the diff does not
+      support; see the README `verify` documentation for failure handling.
     required: false
     default: 'false'
 

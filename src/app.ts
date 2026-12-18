@@ -16,7 +16,7 @@ import {
   upsertSummaryComment,
 } from './github';
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
-import { parseReview, parseVerifiedFindings } from './parse';
+import { parseKeptIndices, parseReview } from './parse';
 import { buildUserPrompt, buildVerifyPrompt, systemPromptFor, VERIFY_SYSTEM_PROMPT } from './prompt';
 import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
@@ -452,7 +452,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             },
             [
               { role: 'system', content: VERIFY_SYSTEM_PROMPT },
-              { role: 'user', content: buildVerifyPrompt(diffText, chunkFindings) },
+              { role: 'user', content: buildVerifyPrompt(diffText, chunkFindings, contextFiles) },
             ],
           );
           if (verifyResponse.usage) {
@@ -461,15 +461,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             totalUsage.totalTokens += verifyResponse.usage.totalTokens;
             sawUsage = true;
           }
-          const verified = parseVerifiedFindings(verifyResponse.content);
-          chunkFindings = chunkFindings.filter((candidate) =>
-            verified.some(
-              (kept) =>
-                kept.path === candidate.path &&
-                kept.line === candidate.line &&
-                kept.title === candidate.title,
-            ),
+          const kept = new Set(
+            parseKeptIndices(verifyResponse.content, chunkFindings.length),
           );
+          chunkFindings = chunkFindings.filter((_, findingIndex) => kept.has(findingIndex + 1));
           deps.info(
             `Verify pass kept ${chunkFindings.length} of ${beforeVerify} finding(s) for chunk ${index + 1}.`,
           );

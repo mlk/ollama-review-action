@@ -129,14 +129,18 @@ describe('buildUserPrompt', () => {
 });
 
 describe('buildVerifyPrompt', () => {
-  it('includes the diff and proposed findings with drop instruction', () => {
-    const prompt = buildVerifyPrompt('### src/app.ts\n 2 | +x', [
-      { path: 'src/app.ts', line: 2, severity: 'major', title: 'Issue', body: 'Body' },
-    ]);
+  it('includes context, diff and numbered findings with kept-index instruction', () => {
+    const prompt = buildVerifyPrompt(
+      '### src/app.ts\n 2 | +x',
+      [{ path: 'src/app.ts', line: 2, severity: 'major', title: 'Issue', body: 'Body' }],
+      [{ path: 'AGENTS.md', content: 'House rule.' }],
+    );
 
+    assert.match(prompt, /House rule\./);
     assert.match(prompt, /### src\/app\.ts/);
-    assert.match(prompt, /"title": "Issue"/);
-    assert.match(prompt, /Drop any finding you cannot point at in the diff/);
-    assert.match(VERIFY_SYSTEM_PROMPT, /Keep a finding only if the diff shows concrete evidence/);
+    assert.match(prompt, /1\. \{"path":"src\/app\.ts"/);
+    assert.match(prompt, /"kept": \[1, 3\]/);
+    assert.match(prompt, /Drop any finding you cannot point at in the diff or the provided project context/);
+    assert.match(VERIFY_SYSTEM_PROMPT, /diff or the provided project context shows concrete evidence/);
   });
 });

@@ -188,19 +188,24 @@ export function parseReview(text: string): ParsedReview {
   return { summary, findings: parseFindings(rawFindings) };
 }
 
-/** Parses the verify pass response, which contains only the kept findings. */
-export function parseVerifiedFindings(text: string): Finding[] {
+/** Parses the verify pass response, returning valid 1-based finding indices to keep. */
+export function parseKeptIndices(text: string, totalFindings: number): number[] {
   const payload = extractJsonObject(text);
-
+  let raw: unknown;
   if (Array.isArray(payload)) {
-    return parseFindings(payload);
+    raw = payload;
+  } else if (typeof payload === 'object' && payload !== null) {
+    raw = (payload as Record<string, unknown>).kept;
   }
-  if (typeof payload !== 'object' || payload === null) {
-    throw new Error('The verify response was not a JSON object or array.');
+  if (!Array.isArray(raw)) {
+    throw new Error('The verify response did not include a kept array.');
   }
-  const record = payload as Record<string, unknown>;
-  if (!Array.isArray(record.findings)) {
-    throw new Error('The verify response did not include a findings array.');
+  const kept = new Set<number>();
+  for (const entry of raw) {
+    const index = typeof entry === 'number' ? entry : Number(entry);
+    if (Number.isInteger(index) && index >= 1 && index <= totalFindings) {
+      kept.add(index);
+    }
   }
-  return parseFindings(record.findings);
+  return [...kept].sort((left, right) => left - right);
 }

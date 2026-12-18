@@ -72,7 +72,7 @@ export function systemPromptFor(profile: ReviewProfile): string {
 
 export const VERIFY_SYSTEM_PROMPT = `You are a skeptical senior software engineer verifying proposed pull request review findings.
 
-You will receive the annotated diff and a list of proposed findings. Keep a finding only if the diff shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Preserve the fields of every kept finding exactly as provided.
+You will receive the annotated diff, repository guidance when provided, and a list of proposed findings. Keep a finding only if the diff or the provided project context shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Preserve the fields of every kept finding exactly as provided.
 
 Respond with JSON only. No prose outside the JSON object.`;
 
@@ -90,6 +90,14 @@ export const OUTPUT_SCHEMA = `{
     }
   ]
 }`;
+
+function renderContextSection(contextFiles: RepoContextFile[]): string | undefined {
+  if (contextFiles.length === 0) {
+    return undefined;
+  }
+  const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
+  return `Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`;
+}
 
 export function buildUserPrompt(
   context: PullRequestContext,
@@ -111,11 +119,9 @@ export function buildUserPrompt(
   );
 
   const description = context.body.trim();
-  if (contextFiles.length > 0) {
-    const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
-    sections.push(
-      `Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`,
-    );
+  const contextSection = renderContextSection(contextFiles);
+  if (contextSection) {
+    sections.push(contextSection);
   }
 
   if (description !== '') {
@@ -148,8 +154,17 @@ export function buildUserPrompt(
   return sections.join('\n\n---\n\n');
 }
 
-export function buildVerifyPrompt(diffText: string, findings: Finding[]): string {
-  return [
+export function buildVerifyPrompt(
+  diffText: string,
+  findings: Finding[],
+  contextFiles: RepoContextFile[] = [],
+): string {
+  const sections: string[] = [];
+  const contextSection = renderContextSection(contextFiles);
+  if (contextSection) {
+    sections.push(contextSection);
+  }
+  sections.push(
     [
       'The diff below is annotated with line numbers of the new revision of each file.',
       'A line number appears in the left column for every line that exists in the new file.',
@@ -157,13 +172,19 @@ export function buildVerifyPrompt(diffText: string, findings: Finding[]): string
       '',
       diffText,
     ].join('\n'),
-    `Proposed findings:\n${JSON.stringify({ findings }, null, 2)}`,
+  );
+  const numbered = findings
+    .map((finding, index) => `${index + 1}. ${JSON.stringify(finding)}`)
+    .join('\n');
+  sections.push(`Proposed findings:\n${numbered}`);
+  sections.push(
     [
-      'Check each proposed finding against the diff above.',
-      'Drop any finding you cannot point at in the diff.',
-      'Return JSON only in this shape, containing only the kept findings:',
-      '{"findings": [ ...findings unchanged... ]}',
-      'If none should be kept, return {"findings": []}.',
+      'Check each proposed finding against the diff and any repository guidance above.',
+      'Drop any finding you cannot point at in the diff or the provided project context.',
+      'Return JSON only in this shape, listing the numbers of the findings to keep:',
+      '{"kept": [1, 3]}',
+      'If none should be kept, return {"kept": []}.',
     ].join('\n'),
-  ].join('\n\n---\n\n');
+  );
+  return sections.join('\n\n---\n\n');
 }

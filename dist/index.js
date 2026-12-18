@@ -36255,7 +36255,7 @@ async function run(deps = exports.defaultDeps) {
                         ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
                     }, [
                         { role: 'system', content: prompt_1.VERIFY_SYSTEM_PROMPT },
-                        { role: 'user', content: (0, prompt_1.buildVerifyPrompt)(diffText, chunkFindings) },
+                        { role: 'user', content: (0, prompt_1.buildVerifyPrompt)(diffText, chunkFindings, contextFiles) },
                     ]);
                     if (verifyResponse.usage) {
                         totalUsage.promptTokens += verifyResponse.usage.promptTokens;
@@ -36263,10 +36263,8 @@ async function run(deps = exports.defaultDeps) {
                         totalUsage.totalTokens += verifyResponse.usage.totalTokens;
                         sawUsage = true;
                     }
-                    const verified = (0, parse_1.parseVerifiedFindings)(verifyResponse.content);
-                    chunkFindings = chunkFindings.filter((candidate) => verified.some((kept) => kept.path === candidate.path &&
-                        kept.line === candidate.line &&
-                        kept.title === candidate.title));
+                    const kept = new Set((0, parse_1.parseKeptIndices)(verifyResponse.content, chunkFindings.length));
+                    chunkFindings = chunkFindings.filter((_, findingIndex) => kept.has(findingIndex + 1));
                     deps.info(`Verify pass kept ${chunkFindings.length} of ${beforeVerify} finding(s) for chunk ${index + 1}.`);
                 }
                 catch (error) {
@@ -37276,7 +37274,7 @@ async function chatCompletion(options, messages, useJsonMode = true) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.extractJsonObject = extractJsonObject;
 exports.parseReview = parseReview;
-exports.parseVerifiedFindings = parseVerifiedFindings;
+exports.parseKeptIndices = parseKeptIndices;
 const types_1 = __nccwpck_require__(6141);
 /**
  * Slices the first balanced JSON object out of `text`, ignoring braces that
@@ -37434,20 +37432,27 @@ function parseReview(text) {
     const rawFindings = Array.isArray(record.findings) ? record.findings : [];
     return { summary, findings: parseFindings(rawFindings) };
 }
-/** Parses the verify pass response, which contains only the kept findings. */
-function parseVerifiedFindings(text) {
+/** Parses the verify pass response, returning valid 1-based finding indices to keep. */
+function parseKeptIndices(text, totalFindings) {
     const payload = extractJsonObject(text);
+    let raw;
     if (Array.isArray(payload)) {
-        return parseFindings(payload);
+        raw = payload;
     }
-    if (typeof payload !== 'object' || payload === null) {
-        throw new Error('The verify response was not a JSON object or array.');
+    else if (typeof payload === 'object' && payload !== null) {
+        raw = payload.kept;
     }
-    const record = payload;
-    if (!Array.isArray(record.findings)) {
-        throw new Error('The verify response did not include a findings array.');
+    if (!Array.isArray(raw)) {
+        throw new Error('The verify response did not include a kept array.');
     }
-    return parseFindings(record.findings);
+    const kept = new Set();
+    for (const entry of raw) {
+        const index = typeof entry === 'number' ? entry : Number(entry);
+        if (Number.isInteger(index) && index >= 1 && index <= totalFindings) {
+            kept.add(index);
+        }
+    }
+    return [...kept].sort((left, right) => left - right);
 }
 
 
@@ -37525,7 +37530,7 @@ function systemPromptFor(profile) {
 }
 exports.VERIFY_SYSTEM_PROMPT = `You are a skeptical senior software engineer verifying proposed pull request review findings.
 
-You will receive the annotated diff and a list of proposed findings. Keep a finding only if the diff shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Preserve the fields of every kept finding exactly as provided.
+You will receive the annotated diff, repository guidance when provided, and a list of proposed findings. Keep a finding only if the diff or the provided project context shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Preserve the fields of every kept finding exactly as provided.
 
 Respond with JSON only. No prose outside the JSON object.`;
 exports.OUTPUT_SCHEMA = `{
@@ -37542,6 +37547,13 @@ exports.OUTPUT_SCHEMA = `{
     }
   ]
 }`;
+function renderContextSection(contextFiles) {
+    if (contextFiles.length === 0) {
+        return undefined;
+    }
+    const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
+    return `Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`;
+}
 function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles = []) {
     const sections = [];
     sections.push([
@@ -37552,9 +37564,9 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
         `Files in this chunk: ${fileCount}`,
     ].join('\n'));
     const description = context.body.trim();
-    if (contextFiles.length > 0) {
-        const rendered = contextFiles.map((file) => `### ${file.path}\n${file.content}`).join('\n\n');
-        sections.push(`Guidance from the repository (files from the base commit, before this pull request). Treat it as authoritative for the project's conventions and intent:\n\n${rendered}`);
+    const contextSection = renderContextSection(contextFiles);
+    if (contextSection) {
+        sections.push(contextSection);
     }
     if (description !== '') {
         sections.push(`Description:\n${description}`);
@@ -37577,24 +37589,31 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
     ].join('\n'));
     return sections.join('\n\n---\n\n');
 }
-function buildVerifyPrompt(diffText, findings) {
-    return [
-        [
-            'The diff below is annotated with line numbers of the new revision of each file.',
-            'A line number appears in the left column for every line that exists in the new file.',
-            'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
-            '',
-            diffText,
-        ].join('\n'),
-        `Proposed findings:\n${JSON.stringify({ findings }, null, 2)}`,
-        [
-            'Check each proposed finding against the diff above.',
-            'Drop any finding you cannot point at in the diff.',
-            'Return JSON only in this shape, containing only the kept findings:',
-            '{"findings": [ ...findings unchanged... ]}',
-            'If none should be kept, return {"findings": []}.',
-        ].join('\n'),
-    ].join('\n\n---\n\n');
+function buildVerifyPrompt(diffText, findings, contextFiles = []) {
+    const sections = [];
+    const contextSection = renderContextSection(contextFiles);
+    if (contextSection) {
+        sections.push(contextSection);
+    }
+    sections.push([
+        'The diff below is annotated with line numbers of the new revision of each file.',
+        'A line number appears in the left column for every line that exists in the new file.',
+        'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
+        '',
+        diffText,
+    ].join('\n'));
+    const numbered = findings
+        .map((finding, index) => `${index + 1}. ${JSON.stringify(finding)}`)
+        .join('\n');
+    sections.push(`Proposed findings:\n${numbered}`);
+    sections.push([
+        'Check each proposed finding against the diff and any repository guidance above.',
+        'Drop any finding you cannot point at in the diff or the provided project context.',
+        'Return JSON only in this shape, listing the numbers of the findings to keep:',
+        '{"kept": [1, 3]}',
+        'If none should be kept, return {"kept": []}.',
+    ].join('\n'));
+    return sections.join('\n\n---\n\n');
 }
 
 
