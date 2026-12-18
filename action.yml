@@ -97,11 +97,9 @@ inputs:
   review_drafts:
     description: |
       Review draft pull requests instead of skipping them. Defaults to "false":
-      drafts exit early with a log line instead of spending model calls. The
+      drafts exit early with a log line instead of spending model calls. A
       workflow-level `github.event.pull_request.draft == false` condition still
-      works and is redundant for model spend when this is false, but keeping it
-      also avoids starting a runner on every draft push; remove it only together
-      with setting this to true to review drafts.
+      works; see the README `review_drafts` documentation for how the two interact.
     required: false
     default: 'false'
 
