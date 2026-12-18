@@ -690,6 +690,7 @@ describe('run', () => {
     assert.ok(
       logs.some((line) => /2 skipped file\(s\) are not listed in the summary/.test(line)),
     );
+    assert.ok(logs.some((line) => /Skipping file-21\.ts: over max_files/.test(line)));
     const body = String(recorded.created.find((call) => 'issue_number' in call)?.body);
     assert.match(body, /- `file-0\.ts` - budget exhausted/);
     assert.match(body, /- and 2 more \(see the job log\)/);
@@ -1647,6 +1648,35 @@ describe('run', () => {
 
       assert.match(String(recorded.updated[0]?.body), /### Not reviewed/);
       assert.match(String(recorded.updated[0]?.body), /`big\.bin` - missing patch/);
+    });
+
+    it('keeps budget-exhausted files listed when they were not re-reviewed', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const files = [
+        twoFiles[0]!,
+        {
+          filename: 'src/other.ts',
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          patch: `@@ -1 +1 @@\n+${'x'.repeat(500)}`,
+        },
+      ];
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ maxDiffChars: 100 }) },
+          files,
+          {},
+          seed,
+        ),
+      );
+
+      assert.match(String(recorded.updated[0]?.body), /`src\/other\.ts` - budget exhausted/);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {

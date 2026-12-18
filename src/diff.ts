@@ -150,6 +150,11 @@ export function matchesAnyGlob(path: string, patterns: string[]): boolean {
   return patterns.some((pattern) => globToRegExp(pattern).test(path));
 }
 
+/** Returns paths whose rendered diff alone exceeds maxChars. */
+export function oversizedDiffPaths(diffs: FileDiff[], maxChars: number): string[] {
+  return diffs.filter((diff) => renderDiff([diff]).length > maxChars).map((diff) => diff.path);
+}
+
 export interface ChunkedDiffs {
   chunks: FileDiff[][];
   /** Files whose rendered diff alone exceeds maxChars and will be truncated. */
