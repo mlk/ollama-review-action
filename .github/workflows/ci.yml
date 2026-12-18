@@ -43,27 +43,27 @@ jobs:
 
       - name: Verify context files fit the self-review context_max_chars budget
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const workflow = fs.readFileSync(".github/workflows/self-review.yml", "utf8");
-            const limitMatch = workflow.match(/^\s*context_max_chars:\s*['"]?(\d+)['"]?\s*$/m);
-            const filesMatch = workflow.match(/^\s*context_files:\s*['"]?([^'"\n]+)['"]?\s*$/m);
-            if (!limitMatch || !filesMatch) {
-              console.error("context_files or context_max_chars not found in self-review.yml");
-              process.exit(1);
+          node <<'NODE'
+          const fs = require('node:fs');
+          const workflow = fs.readFileSync('.github/workflows/self-review.yml', 'utf8');
+          const limitMatch = workflow.match(/^\s*context_max_chars:\s*['"]?(\d+)['"]?\s*$/m);
+          const filesMatch = workflow.match(/^\s*context_files:\s*['"]?([^'"\n]+)['"]?\s*$/m);
+          if (!limitMatch || !filesMatch) {
+            console.error('context_files or context_max_chars not found in self-review.yml');
+            process.exit(1);
+          }
+          const limit = Number(limitMatch[1]);
+          const files = filesMatch[1].split(',').map((file) => file.trim()).filter(Boolean);
+          let failed = false;
+          for (const file of files) {
+            const chars = fs.readFileSync(file, 'utf8').length;
+            if (chars > limit) {
+              console.error(`${file} has ${chars} characters, exceeding context_max_chars (${limit}) in self-review.yml.`);
+              failed = true;
             }
-            const limit = Number(limitMatch[1]);
-            const files = filesMatch[1].split(",").map((file) => file.trim()).filter(Boolean);
-            let failed = false;
-            for (const file of files) {
-              const chars = fs.readFileSync(file, "utf8").length;
-              if (chars > limit) {
-                console.error(`${file} has ${chars} characters, exceeding context_max_chars (${limit}) in self-review.yml.`);
-                failed = true;
-              }
-            }
-            if (failed) process.exit(1);
-          '
+          }
+          if (failed) process.exit(1);
+          NODE
 
       - name: Verify the pinned action SHA is consistent
         run: |
