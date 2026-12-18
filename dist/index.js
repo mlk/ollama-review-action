@@ -36203,8 +36203,18 @@ async function run(deps = exports.defaultDeps) {
         deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
         skippedFiles.push({ path, reason: 'budget exhausted' });
     }
-    if (skippedFiles.length > render_1.MAX_SKIPPED_FILES_LISTED) {
-        deps.info(`${skippedFiles.length - render_1.MAX_SKIPPED_FILES_LISTED} skipped file(s) are not listed in the summary (see the job log).`);
+    const skipPriority = {
+        'budget exhausted': 0,
+        'over max_files': 1,
+        'missing patch': 2,
+        'zero reviewable lines': 3,
+        'deleted file': 4,
+        'excluded by pattern': 5,
+    };
+    skippedFiles.sort((left, right) => (skipPriority[left.reason] ?? 99) - (skipPriority[right.reason] ?? 99));
+    const unlisted = (0, render_1.unlistedSkippedCount)(skippedFiles);
+    if (unlisted > 0) {
+        deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
     }
     deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
     const summaries = [];
@@ -37517,6 +37527,7 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.MAX_SKIPPED_FILES_LISTED = exports.MARKER_INLINE = exports.MARKER_SUMMARY = void 0;
+exports.unlistedSkippedCount = unlistedSkippedCount;
 exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
@@ -37531,6 +37542,9 @@ exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
 exports.MARKER_INLINE = '<!-- ollama-review-action:inline';
 exports.MAX_SKIPPED_FILES_LISTED = 20;
+function unlistedSkippedCount(files) {
+    return Math.max(0, files.length - exports.MAX_SKIPPED_FILES_LISTED);
+}
 function severityEmoji(severity) {
     switch (severity) {
         case 'blocker':
@@ -37751,8 +37765,9 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
             const detail = skipped.reason === 'budget exhausted' ? ' (partially reviewed; diff truncated)' : '';
             lines.push(`- \`${skipped.path}\` - ${skipped.reason}${detail}`);
         }
-        if (options.skippedFiles.length > listedSkipped.length) {
-            lines.push(`- and ${options.skippedFiles.length - listedSkipped.length} more (see the job log)`);
+        const unlisted = unlistedSkippedCount(options.skippedFiles);
+        if (unlisted > 0) {
+            lines.push(`- and ${unlisted} more (see the job log)`);
         }
         lines.push('');
     }

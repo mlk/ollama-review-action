@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, MAX_SKIPPED_FILES_LISTED, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, TokenUsage } from './types';
 
@@ -384,10 +384,21 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
     skippedFiles.push({ path, reason: 'budget exhausted' });
   }
-  if (skippedFiles.length > MAX_SKIPPED_FILES_LISTED) {
-    deps.info(
-      `${skippedFiles.length - MAX_SKIPPED_FILES_LISTED} skipped file(s) are not listed in the summary (see the job log).`,
-    );
+  const skipPriority: Record<string, number> = {
+    'budget exhausted': 0,
+    'over max_files': 1,
+    'missing patch': 2,
+    'zero reviewable lines': 3,
+    'deleted file': 4,
+    'excluded by pattern': 5,
+  };
+  skippedFiles.sort(
+    (left, right) =>
+      (skipPriority[left.reason] ?? 99) - (skipPriority[right.reason] ?? 99),
+  );
+  const unlisted = unlistedSkippedCount(skippedFiles);
+  if (unlisted > 0) {
+    deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
   }
   deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
 

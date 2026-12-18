@@ -663,13 +663,16 @@ describe('run', () => {
     assert.match(prompt, /diff truncated at 100 characters/);
   });
 
-  it('notes skipped files beyond the listed cap in the log', async () => {
+  it('prioritizes blind spots and notes skipped files beyond the listed cap', async () => {
     const files = Array.from({ length: 22 }, (_, index) => ({
       filename: `file-${index}.ts`,
       status: 'modified',
       additions: 1,
       deletions: 0,
-      patch: '@@ -1 +1 @@\n-a\n+b',
+      patch:
+        index === 0
+          ? `@@ -1 +1 @@\n+${'x'.repeat(500)}`
+          : '@@ -1 +1 @@\n-a\n+b',
     }));
     const logs: string[] = [];
 
@@ -678,17 +681,19 @@ describe('run', () => {
         recorded,
         {
           info: (message) => logs.push(message),
-          loadConfig: () => config({ maxFiles: 1 }),
+          loadConfig: () => config({ maxFiles: 1, maxDiffChars: 100 }),
         },
         files,
       ),
     );
 
     assert.ok(
-      logs.some((line) => /1 skipped file\(s\) are not listed in the summary/.test(line)),
+      logs.some((line) => /2 skipped file\(s\) are not listed in the summary/.test(line)),
     );
     const body = String(recorded.created.find((call) => 'issue_number' in call)?.body);
-    assert.match(body, /- and 1 more \(see the job log\)/);
+    assert.match(body, /- `file-0\.ts` - budget exhausted/);
+    assert.match(body, /- and 2 more \(see the job log\)/);
+    assert.ok(body.indexOf('file-0.ts') < body.indexOf('file-1.ts'));
   });
 
   it('does nothing when there are no changed files', async () => {

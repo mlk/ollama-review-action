@@ -6,6 +6,10 @@ export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 export const MARKER_INLINE = '<!-- ollama-review-action:inline';
 export const MAX_SKIPPED_FILES_LISTED = 20;
 
+export function unlistedSkippedCount(files: SkippedFile[]): number {
+  return Math.max(0, files.length - MAX_SKIPPED_FILES_LISTED);
+}
+
 export function severityEmoji(severity: Severity): string {
   switch (severity) {
     case 'blocker':
@@ -291,8 +295,9 @@ export function renderSummaryBody(
         skipped.reason === 'budget exhausted' ? ' (partially reviewed; diff truncated)' : '';
       lines.push(`- \`${skipped.path}\` - ${skipped.reason}${detail}`);
     }
-    if (options.skippedFiles.length > listedSkipped.length) {
-      lines.push(`- and ${options.skippedFiles.length - listedSkipped.length} more (see the job log)`);
+    const unlisted = unlistedSkippedCount(options.skippedFiles);
+    if (unlisted > 0) {
+      lines.push(`- and ${unlisted} more (see the job log)`);
     }
     lines.push('');
   }
