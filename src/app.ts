@@ -2,7 +2,7 @@ import { debug, info, setFailed, setOutput, summary as coreSummary, warning } fr
 import { getOctokit } from '@actions/github';
 
 import { Config, loadConfig } from './config';
-import { chunkDiffs, renderDiff, truncate } from './diff';
+import { chunkDiffs, oversizedDiffPaths, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
   compareCommitsSince,
@@ -18,9 +18,9 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
-import { selectFiles } from './select';
-import { Finding, meetsThreshold, SEVERITIES, Severity, TokenUsage } from './types';
+import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, unlistedSkippedCount } from './render';
+import { selectFilesWithReasons } from './select';
+import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
 
 export type Octokit = ReturnType<typeof getOctokit>;
 
@@ -203,7 +203,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     return;
   }
 
-  const selected = selectFiles(files, config.excludePaths, config.maxFiles);
+  const selection = selectFilesWithReasons(files, config.excludePaths, config.maxFiles, deps.info);
+  const selected = selection.selected;
+  const skippedFiles: SkippedFile[] = [...selection.skipped];
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
@@ -377,7 +379,24 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   const systemPrompt = systemPromptFor(config.profile);
 
-  const chunks = chunkDiffs(reviewed, config.maxDiffChars);
+  const { chunks } = chunkDiffs(reviewed, config.maxDiffChars);
+  for (const path of oversizedDiffPaths(selected, config.maxDiffChars)) {
+    deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
+    skippedFiles.push({ path, reason: 'budget exhausted' });
+  }
+  const skipPriority: Record<SkipReason, number> = {
+    'budget exhausted': 0,
+    'over max_files': 1,
+    'missing patch': 2,
+    'zero reviewable lines': 3,
+    'deleted file': 4,
+    'excluded by pattern': 5,
+  };
+  skippedFiles.sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
+  const unlisted = unlistedSkippedCount(skippedFiles);
+  if (unlisted > 0) {
+    deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
+  }
   deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
 
   const summaries: string[] = [];
@@ -468,6 +487,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       headSha: pullRequest.headSha || undefined,
       mergeBaseSha: currentMergeBase,
       unanchoredFindings: allUnanchored,
+      skippedFiles,
       ...(incrementalSince
         ? { incremental: { since: incrementalSince, files: reviewed.length } }
         : {}),

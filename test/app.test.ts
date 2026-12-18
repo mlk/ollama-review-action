@@ -584,6 +584,119 @@ describe('run', () => {
     assert.equal(recorded.failures.length, 0);
   });
 
+  it('lists not-reviewed files and reasons in the summary', async () => {
+    const files = [
+      ...oneFile,
+      {
+        filename: 'big.bin',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+      },
+      {
+        filename: 'yarn.lock',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: '@@ -1 +1 @@\n-a\n+b',
+      },
+      {
+        filename: 'empty.ts',
+        status: 'modified',
+        additions: 0,
+        deletions: 1,
+        patch: '@@ -1 +0,0 @@\n-x',
+      },
+      {
+        filename: 'src/extra.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: '@@ -1 +1 @@\n-a\n+b',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ excludePaths: ['**/*.lock'], maxFiles: 1 }) },
+        files,
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    const body = String(summary?.body);
+    assert.match(body, /### Not reviewed/);
+    assert.match(body, /`big\.bin` - missing patch/);
+    assert.match(body, /`yarn\.lock` - excluded by pattern/);
+    assert.match(body, /`empty\.ts` - zero reviewable lines/);
+    assert.match(body, /`src\/extra\.ts` - over max_files/);
+  });
+
+  it('lists a file whose diff exceeds max_diff_chars as budget exhausted', async () => {
+    const bigFile = {
+      filename: 'src/app.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1,2 +1,2 @@\n a\n+${'x'.repeat(500)}\n-c`,
+    };
+    const logs: string[] = [];
+
+    await run(
+      deps(
+        recorded,
+        {
+          info: (message) => logs.push(message),
+          loadConfig: () => config({ maxDiffChars: 100 }),
+        },
+        [bigFile],
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /`src\/app\.ts` - budget exhausted/);
+    assert.match(String(summary?.body), /partially reviewed/);
+    assert.ok(logs.some((line) => /exceeds max_diff_chars/i.test(line)));
+    const prompt = recorded.prompts.join('\n');
+    assert.match(prompt, /src\/app\.ts/);
+    assert.match(prompt, /diff truncated at 100 characters/);
+  });
+
+  it('prioritizes blind spots and notes skipped files beyond the listed cap', async () => {
+    const files = Array.from({ length: 22 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch:
+        index === 0
+          ? `@@ -1 +1 @@\n+${'x'.repeat(500)}`
+          : '@@ -1 +1 @@\n-a\n+b',
+    }));
+    const logs: string[] = [];
+
+    await run(
+      deps(
+        recorded,
+        {
+          info: (message) => logs.push(message),
+          loadConfig: () => config({ maxFiles: 1, maxDiffChars: 100 }),
+        },
+        files,
+      ),
+    );
+
+    assert.ok(
+      logs.some((line) => /2 skipped file\(s\) are not listed in the summary/.test(line)),
+    );
+    assert.ok(logs.some((line) => /Skipping file-21\.ts: over max_files/.test(line)));
+    const body = String(recorded.created.find((call) => 'issue_number' in call)?.body);
+    assert.match(body, /- `file-0\.ts` - budget exhausted/);
+    assert.match(body, /- and 2 more \(see the job log\)/);
+    assert.ok(body.indexOf('file-0.ts') < body.indexOf('file-1.ts'));
+  });
+
   it('does nothing when there are no changed files', async () => {
     await run(deps(recorded, {}, []));
 
@@ -1519,6 +1632,51 @@ describe('run', () => {
 
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
+    });
+
+    it('keeps skipped files from the full PR file list in Not reviewed during incremental runs', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const filesWithSkipped = [
+        ...twoFiles,
+        { filename: 'big.bin', status: 'modified', additions: 1, deletions: 0 },
+      ];
+
+      await run(deps(recorded, {}, filesWithSkipped, {}, seed));
+
+      assert.match(String(recorded.updated[0]?.body), /### Not reviewed/);
+      assert.match(String(recorded.updated[0]?.body), /`big\.bin` - missing patch/);
+    });
+
+    it('keeps budget-exhausted files listed when they were not re-reviewed', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const files = [
+        twoFiles[0]!,
+        {
+          filename: 'src/other.ts',
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          patch: `@@ -1 +1 @@\n+${'x'.repeat(500)}`,
+        },
+      ];
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ maxDiffChars: 100 }) },
+          files,
+          {},
+          seed,
+        ),
+      );
+
+      assert.match(String(recorded.updated[0]?.body), /`src\/other\.ts` - budget exhausted/);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {

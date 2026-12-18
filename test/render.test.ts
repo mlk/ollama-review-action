@@ -226,6 +226,53 @@ describe('renderSummaryBody', () => {
     }
   });
 
+  it('lists skipped files and reasons under Not reviewed alongside findings and usage', () => {
+    const skippedFiles = [
+      { path: 'big.bin', reason: 'missing patch' as const },
+      { path: 'yarn.lock', reason: 'excluded by pattern' as const },
+      { path: 'file-99.ts', reason: 'over max_files' as const },
+      { path: 'huge.ts', reason: 'budget exhausted' as const },
+      { path: 'empty.ts', reason: 'zero reviewable lines' as const },
+    ];
+    const body = renderSummaryBody(
+      'glm-5.3',
+      'All good.',
+      [finding()],
+      [finding({ title: 'Loose end', path: 'src/other.ts' })],
+      { promptTokens: 1000, completionTokens: 500, totalTokens: 1500 },
+      { skippedFiles },
+    );
+
+    assert.match(body, /### Not reviewed/);
+    for (const skipped of skippedFiles) {
+      assert.ok(body.includes(`- \`${skipped.path}\` - ${skipped.reason}`));
+    }
+    assert.match(body, /### Other observations/);
+    assert.match(body, /Loose end/);
+    assert.match(body, /1 finding\./);
+    assert.match(body, /1,500 tokens \(1,000 in \/ 500 out\)/);
+  });
+
+  it('omits the Not reviewed section when nothing was skipped', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [finding()], [], undefined, {
+      skippedFiles: [],
+    });
+
+    assert.doesNotMatch(body, /Not reviewed/);
+  });
+
+  it('caps the Not reviewed list and notes overflow', () => {
+    const skippedFiles = Array.from({ length: 25 }, (_, index) => ({
+      path: `file-${index}.ts`,
+      reason: 'over max_files' as const,
+    }));
+
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, { skippedFiles });
+
+    assert.equal((body.match(/^- `file-/gm) ?? []).length, 20);
+    assert.match(body, /- and 5 more \(see the job log\)/);
+  });
+
   it('adds an incremental note when only some files were reviewed', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
       headSha: 'abc1234def',

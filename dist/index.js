@@ -36076,7 +36076,9 @@ async function run(deps = exports.defaultDeps) {
         await applyCarriedGate();
         return;
     }
-    const selected = (0, select_1.selectFiles)(files, config.excludePaths, config.maxFiles);
+    const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles, deps.info);
+    const selected = selection.selected;
+    const skippedFiles = [...selection.skipped];
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
         setNeutralOutputs();
@@ -36196,7 +36198,24 @@ async function run(deps = exports.defaultDeps) {
         }
     }
     const systemPrompt = (0, prompt_1.systemPromptFor)(config.profile);
-    const chunks = (0, diff_1.chunkDiffs)(reviewed, config.maxDiffChars);
+    const { chunks } = (0, diff_1.chunkDiffs)(reviewed, config.maxDiffChars);
+    for (const path of (0, diff_1.oversizedDiffPaths)(selected, config.maxDiffChars)) {
+        deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
+        skippedFiles.push({ path, reason: 'budget exhausted' });
+    }
+    const skipPriority = {
+        'budget exhausted': 0,
+        'over max_files': 1,
+        'missing patch': 2,
+        'zero reviewable lines': 3,
+        'deleted file': 4,
+        'excluded by pattern': 5,
+    };
+    skippedFiles.sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
+    const unlisted = (0, render_1.unlistedSkippedCount)(skippedFiles);
+    if (unlisted > 0) {
+        deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
+    }
     deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
     const summaries = [];
     const findings = [];
@@ -36254,6 +36273,7 @@ async function run(deps = exports.defaultDeps) {
         headSha: pullRequest.headSha || undefined,
         mergeBaseSha: currentMergeBase,
         unanchoredFindings: allUnanchored,
+        skippedFiles,
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -36469,6 +36489,7 @@ exports.buildFileDiff = buildFileDiff;
 exports.renderDiff = renderDiff;
 exports.globToRegExp = globToRegExp;
 exports.matchesAnyGlob = matchesAnyGlob;
+exports.oversizedDiffPaths = oversizedDiffPaths;
 exports.chunkDiffs = chunkDiffs;
 exports.truncate = truncate;
 /**
@@ -36594,12 +36615,17 @@ function globToRegExp(pattern) {
 function matchesAnyGlob(path, patterns) {
     return patterns.some((pattern) => globToRegExp(pattern).test(path));
 }
+/** Returns paths whose rendered diff alone exceeds maxChars. */
+function oversizedDiffPaths(diffs, maxChars) {
+    return diffs.filter((diff) => renderDiff([diff]).length > maxChars).map((diff) => diff.path);
+}
 /**
  * Splits the diff into chunks that each fit inside `maxChars`, so that large
  * pull requests are reviewed over several requests instead of being truncated.
  */
 function chunkDiffs(diffs, maxChars) {
     const chunks = [];
+    const oversized = [];
     let current = [];
     let currentSize = 0;
     for (const diff of diffs) {
@@ -36613,6 +36639,7 @@ function chunkDiffs(diffs, maxChars) {
                 currentSize = 0;
             }
             chunks.push([diff]);
+            oversized.push(diff.path);
             continue;
         }
         if (currentSize + size > maxChars && current.length > 0) {
@@ -36626,7 +36653,7 @@ function chunkDiffs(diffs, maxChars) {
     if (current.length > 0) {
         chunks.push(current);
     }
-    return chunks;
+    return { chunks, oversized };
 }
 /** Truncates a rendered diff to `maxChars`, keeping the head of the text. */
 function truncate(text, maxChars) {
@@ -37504,7 +37531,8 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.MARKER_INLINE = exports.MARKER_SUMMARY = void 0;
+exports.MAX_SKIPPED_FILES_LISTED = exports.MARKER_INLINE = exports.MARKER_SUMMARY = void 0;
+exports.unlistedSkippedCount = unlistedSkippedCount;
 exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
@@ -37518,6 +37546,10 @@ exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
 exports.MARKER_INLINE = '<!-- ollama-review-action:inline';
+exports.MAX_SKIPPED_FILES_LISTED = 20;
+function unlistedSkippedCount(files) {
+    return Math.max(0, files.length - exports.MAX_SKIPPED_FILES_LISTED);
+}
 function severityEmoji(severity) {
     switch (severity) {
         case 'blocker':
@@ -37730,6 +37762,20 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         }
         lines.push('');
     }
+    if (options.skippedFiles && options.skippedFiles.length > 0) {
+        lines.push('### Not reviewed');
+        lines.push('');
+        const listedSkipped = options.skippedFiles.slice(0, exports.MAX_SKIPPED_FILES_LISTED);
+        for (const skipped of listedSkipped) {
+            const detail = skipped.reason === 'budget exhausted' ? ' (partially reviewed; diff truncated)' : '';
+            lines.push(`- \`${skipped.path}\` - ${skipped.reason}${detail}`);
+        }
+        const unlisted = unlistedSkippedCount(options.skippedFiles);
+        if (unlisted > 0) {
+            lines.push(`- and ${unlisted} more (see the job log)`);
+        }
+        lines.push('');
+    }
     const format = (value) => value.toLocaleString('en-US');
     const footer = [
         `Reviewed with \`${model}\` - ${findings.length} finding${findings.length === 1 ? '' : 's'}.`,
@@ -37750,39 +37796,50 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.selectFiles = selectFiles;
+exports.selectFilesWithReasons = selectFilesWithReasons;
 const core_1 = __nccwpck_require__(7484);
 const diff_1 = __nccwpck_require__(9952);
 /**
  * Picks the files worth sending to the model: not deleted, not excluded by
  * pattern, and not missing a patch (GitHub omits patches for very large
- * diffs, and there is nothing to review in those files).
+ * diffs, and there is nothing to review in those files). Also returns the
+ * skipped files and reasons so the review summary can show its blind spots.
  */
-function selectFiles(diffs, excludePaths, maxFiles) {
+function selectFilesWithReasons(diffs, excludePaths, maxFiles, log = core_1.info) {
     const selected = [];
+    const skipped = [];
     for (const diff of diffs) {
         if (diff.status === 'removed') {
+            log(`Skipping deleted path: ${diff.path}`);
+            skipped.push({ path: diff.path, reason: 'deleted file' });
             continue;
         }
         if (excludePaths.length > 0 && (0, diff_1.matchesAnyGlob)(diff.path, excludePaths)) {
-            (0, core_1.info)(`Skipping excluded path: ${diff.path}`);
+            log(`Skipping excluded path: ${diff.path}`);
+            skipped.push({ path: diff.path, reason: 'excluded by pattern' });
             continue;
         }
         if (diff.truncated) {
-            (0, core_1.info)(`Skipping ${diff.path}: GitHub did not return a patch for it.`);
+            log(`Skipping ${diff.path}: GitHub did not return a patch for it.`);
+            skipped.push({ path: diff.path, reason: 'missing patch' });
             continue;
         }
         if (diff.commentableLines.length === 0) {
-            (0, core_1.info)(`Skipping ${diff.path}: no reviewable lines in the diff.`);
+            log(`Skipping ${diff.path}: no reviewable lines in the diff.`);
+            skipped.push({ path: diff.path, reason: 'zero reviewable lines' });
             continue;
         }
         selected.push(diff);
     }
     if (selected.length > maxFiles) {
         (0, core_1.warning)(`Reviewing the first ${maxFiles} of ${selected.length} changed files (input "max_files").`);
-        return selected.slice(0, maxFiles);
+        for (const diff of selected.slice(maxFiles)) {
+            log(`Skipping ${diff.path}: over max_files (input "max_files").`);
+            skipped.push({ path: diff.path, reason: 'over max_files' });
+        }
+        return { selected: selected.slice(0, maxFiles), skipped };
     }
-    return selected;
+    return { selected, skipped };
 }
 
 

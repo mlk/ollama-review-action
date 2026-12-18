@@ -1,9 +1,14 @@
-import { Finding, isSeverity, SEVERITIES, Severity, TokenUsage } from './types';
+import { Finding, isSeverity, SEVERITIES, Severity, SkippedFile, TokenUsage } from './types';
 
 export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
 export const MARKER_INLINE = '<!-- ollama-review-action:inline';
+export const MAX_SKIPPED_FILES_LISTED = 20;
+
+export function unlistedSkippedCount(files: SkippedFile[]): number {
+  return Math.max(0, files.length - MAX_SKIPPED_FILES_LISTED);
+}
 
 export function severityEmoji(severity: Severity): string {
   switch (severity) {
@@ -224,6 +229,8 @@ export interface SummaryBodyOptions {
   mergeBaseSha?: string;
   /** Unanchored findings, recorded so early returns and incremental runs keep them. */
   unanchoredFindings?: Finding[];
+  /** Files skipped before or during review, listed under "Not reviewed". */
+  skippedFiles?: SkippedFile[];
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
 }
@@ -275,6 +282,22 @@ export function renderSummaryBody(
       if (finding.body) {
         lines.push(`  ${finding.body.replace(/\n+/g, ' ')}`);
       }
+    }
+    lines.push('');
+  }
+
+  if (options.skippedFiles && options.skippedFiles.length > 0) {
+    lines.push('### Not reviewed');
+    lines.push('');
+    const listedSkipped = options.skippedFiles.slice(0, MAX_SKIPPED_FILES_LISTED);
+    for (const skipped of listedSkipped) {
+      const detail =
+        skipped.reason === 'budget exhausted' ? ' (partially reviewed; diff truncated)' : '';
+      lines.push(`- \`${skipped.path}\` - ${skipped.reason}${detail}`);
+    }
+    const unlisted = unlistedSkippedCount(options.skippedFiles);
+    if (unlisted > 0) {
+      lines.push(`- and ${unlisted} more (see the job log)`);
     }
     lines.push('');
   }
