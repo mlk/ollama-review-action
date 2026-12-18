@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
 import { selectFiles } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, TokenUsage } from './types';
 
@@ -130,6 +130,12 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
+  const setNeutralOutputs = (): void => {
+    deps.setOutput('summary', '');
+    deps.setOutput('findings_count', 0);
+    deps.setOutput('comment_id', '');
+  };
+
   const pullRequest = await getPullRequestContext(octokit);
   deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
 
@@ -163,6 +169,13 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   const applyCarriedGate = async (): Promise<void> => {
     await loadPrevious();
+    if (previousError && config.failOn !== 'none') {
+      deps.setOutput('failed', 'true');
+      deps.setFailed(
+        `Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`,
+      );
+      return;
+    }
     if (previousError) {
       deps.info(
         `Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`,
@@ -185,6 +198,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {
     deps.info('No changed files to review.');
+    setNeutralOutputs();
     await applyCarriedGate();
     return;
   }
@@ -192,6 +206,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const selected = selectFiles(files, config.excludePaths, config.maxFiles);
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
+    setNeutralOutputs();
     await applyCarriedGate();
     return;
   }
@@ -215,10 +230,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   if (config.incremental) {
     await loadPrevious();
     if (previousError) {
-      deps.info(
-        `Could not read the previous review marker (${previousError.message}) - doing a full review.`,
-      );
-    } else if (!previous) {
+      throw previousError;
+    }
+    if (!previous) {
       deps.info('No previous review found for this pull request - doing a full review.');
     } else if (!previous.headSha || !previous.mergeBaseSha) {
       const field = !previous.headSha ? 'head SHA' : 'merge base';
@@ -241,6 +255,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         deps.info(
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
+        setNeutralOutputs();
         await applyCarriedGate();
         return;
       }
@@ -316,6 +331,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           deps.info(
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
+          setNeutralOutputs();
           await applyCarriedGate();
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
@@ -429,18 +445,16 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     reReviewedPaths && previous?.unanchoredFindings
       ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
       : [];
-  const unanchoredByKey = new Map<string, Finding>();
-  for (const finding of [...carriedUnanchored, ...unanchored]) {
-    const key = `${finding.path}\u0000${finding.title}`;
-    const existing = unanchoredByKey.get(key);
-    if (
-      !existing ||
-      SEVERITIES.indexOf(finding.severity) >= SEVERITIES.indexOf(existing.severity)
-    ) {
-      unanchoredByKey.set(key, finding);
-    }
+  const preparedUnanchored = prepareUnanchoredFindings([
+    ...carriedUnanchored,
+    ...unanchored,
+  ]);
+  if (preparedUnanchored.dropped > 0) {
+    deps.info(
+      `${preparedUnanchored.dropped} unanchored finding(s) exceeded the summary-marker budget and were not persisted for later runs.`,
+    );
   }
-  const allUnanchored = [...unanchoredByKey.values()];
+  const allUnanchored = preparedUnanchored.findings;
 
   deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 

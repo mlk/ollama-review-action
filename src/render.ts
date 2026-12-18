@@ -144,7 +144,10 @@ function truncateMarkerText(value: string, maxChars: number): string {
   return `${value.slice(0, maxChars - 3)}...`;
 }
 
-function prepareUnanchoredForMarker(findings: Finding[]): Finding[] | undefined {
+export function prepareUnanchoredFindings(findings: Finding[]): {
+  findings: Finding[];
+  dropped: number;
+} {
   const byKey = new Map<string, Finding>();
   for (const finding of findings) {
     const prepared: Finding = {
@@ -164,7 +167,8 @@ function prepareUnanchoredForMarker(findings: Finding[]): Finding[] | undefined 
     }
   }
 
-  const kept = [...byKey.values()];
+  const candidates = [...byKey.values()];
+  const kept = [...candidates];
   const encodedLength = (items: Finding[]): number =>
     Buffer.from(JSON.stringify(items), 'utf8').toString('base64url').length;
   while (kept.length > 0 && encodedLength(kept) > MAX_UNANCHORED_MARKER_CHARS) {
@@ -179,7 +183,7 @@ function prepareUnanchoredForMarker(findings: Finding[]): Finding[] | undefined 
     }
     kept.splice(lowestIndex, 1);
   }
-  return kept.length > 0 ? kept : undefined;
+  return { findings: kept, dropped: candidates.length - kept.length };
 }
 
 /** Parses the marker written by {@link renderSummaryBody}. */
@@ -234,15 +238,14 @@ export function renderSummaryBody(
 ): string {
   const lines: string[] = [];
 
-  const unanchoredFindings = options.unanchoredFindings
-    ? prepareUnanchoredForMarker(options.unanchoredFindings)
-    : undefined;
+  const preparedUnanchored = prepareUnanchoredFindings(options.unanchoredFindings ?? unanchored);
+  const storedUnanchored = options.unanchoredFindings ? preparedUnanchored.findings : undefined;
   const marker = [
     `:model=${model}`,
     options.headSha ? `:sha=${options.headSha}` : '',
     options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
-    unanchoredFindings && unanchoredFindings.length > 0
-      ? `:unanchored=${Buffer.from(JSON.stringify(unanchoredFindings), 'utf8').toString(
+    storedUnanchored && storedUnanchored.length > 0
+      ? `:unanchored=${Buffer.from(JSON.stringify(storedUnanchored), 'utf8').toString(
           'base64url',
         )}`
       : '',
@@ -262,10 +265,10 @@ export function renderSummaryBody(
     lines.push('');
   }
 
-  if (unanchored.length > 0) {
+  if (preparedUnanchored.findings.length > 0) {
     lines.push('### Other observations');
     lines.push('');
-    for (const finding of unanchored) {
+    for (const finding of preparedUnanchored.findings) {
       lines.push(
         `- **\`${finding.severity}\`** ${finding.title} - \`${finding.path}\` (line ${finding.line})`,
       );

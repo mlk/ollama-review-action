@@ -205,8 +205,8 @@ describe('renderSummaryBody', () => {
       }),
     );
 
-    const body = renderSummaryBody('glm-5.3', 's', [], [critical, duplicate, ...nits], undefined, {
-      unanchoredFindings: [critical, duplicate, ...nits],
+    const body = renderSummaryBody('glm-5.3', 's', [], [duplicate, critical, ...nits], undefined, {
+      unanchoredFindings: [duplicate, critical, ...nits],
     });
 
     const marker = /<!-- ollama-review-action:summary[^>]*-->/.exec(body)?.[0] ?? '';
@@ -261,14 +261,14 @@ describe('parseSummaryMarker', () => {
     assert.deepEqual(parseSummaryMarker(body), {});
   });
 
-  it('ignores malformed unanchored marker fields', () => {
+  it('ignores malformed unanchored marker fields without dropping other fields', () => {
     const invalidPayload = Buffer.from(
       JSON.stringify([{ path: 'src/a.ts', line: 1, severity: 'bogus', title: 't', body: 'b' }]),
       'utf8',
     ).toString('base64url');
-    const body = `<!-- ollama-review-action:summary:model=glm-5.3:unanchored=${invalidPayload} -->\n`;
+    const body = `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=mb4567:unanchored=${invalidPayload} -->\n`;
 
-    assert.deepEqual(parseSummaryMarker(body), {});
+    assert.deepEqual(parseSummaryMarker(body), { headSha: 'sha123', mergeBaseSha: 'mb4567' });
   });
 
   it('returns no fields when there is no marker at all', () => {

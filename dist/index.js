@@ -36022,6 +36022,11 @@ async function run(deps = exports.defaultDeps) {
             deps.setFailed(`The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(worst.sources)}.`);
         }
     };
+    const setNeutralOutputs = () => {
+        deps.setOutput('summary', '');
+        deps.setOutput('findings_count', 0);
+        deps.setOutput('comment_id', '');
+    };
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
     if (pullRequest.draft && !config.reviewDrafts) {
@@ -36050,6 +36055,11 @@ async function run(deps = exports.defaultDeps) {
     };
     const applyCarriedGate = async () => {
         await loadPrevious();
+        if (previousError && config.failOn !== 'none') {
+            deps.setOutput('failed', 'true');
+            deps.setFailed(`Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`);
+            return;
+        }
         if (previousError) {
             deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
         }
@@ -36062,12 +36072,14 @@ async function run(deps = exports.defaultDeps) {
     const files = await (0, github_2.fetchChangedFiles)(octokit, pullRequest.number);
     if (files.length === 0) {
         deps.info('No changed files to review.');
+        setNeutralOutputs();
         await applyCarriedGate();
         return;
     }
     const selected = (0, select_1.selectFiles)(files, config.excludePaths, config.maxFiles);
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
+        setNeutralOutputs();
         await applyCarriedGate();
         return;
     }
@@ -36090,9 +36102,9 @@ async function run(deps = exports.defaultDeps) {
     if (config.incremental) {
         await loadPrevious();
         if (previousError) {
-            deps.info(`Could not read the previous review marker (${previousError.message}) - doing a full review.`);
+            throw previousError;
         }
-        else if (!previous) {
+        if (!previous) {
             deps.info('No previous review found for this pull request - doing a full review.');
         }
         else if (!previous.headSha || !previous.mergeBaseSha) {
@@ -36109,6 +36121,7 @@ async function run(deps = exports.defaultDeps) {
             const changedPaths = new Set();
             if (!mergeBaseMoved && !headChanged) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
+                setNeutralOutputs();
                 await applyCarriedGate();
                 return;
             }
@@ -36154,6 +36167,7 @@ async function run(deps = exports.defaultDeps) {
                     (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
                 if (narrowed.length === 0) {
                     deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
+                    setNeutralOutputs();
                     await applyCarriedGate();
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
@@ -36227,16 +36241,14 @@ async function run(deps = exports.defaultDeps) {
     const carriedUnanchored = reReviewedPaths && previous?.unanchoredFindings
         ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
         : [];
-    const unanchoredByKey = new Map();
-    for (const finding of [...carriedUnanchored, ...unanchored]) {
-        const key = `${finding.path}\u0000${finding.title}`;
-        const existing = unanchoredByKey.get(key);
-        if (!existing ||
-            types_1.SEVERITIES.indexOf(finding.severity) >= types_1.SEVERITIES.indexOf(existing.severity)) {
-            unanchoredByKey.set(key, finding);
-        }
+    const preparedUnanchored = (0, render_1.prepareUnanchoredFindings)([
+        ...carriedUnanchored,
+        ...unanchored,
+    ]);
+    if (preparedUnanchored.dropped > 0) {
+        deps.info(`${preparedUnanchored.dropped} unanchored finding(s) exceeded the summary-marker budget and were not persisted for later runs.`);
     }
-    const allUnanchored = [...unanchoredByKey.values()];
+    const allUnanchored = preparedUnanchored.findings;
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         headSha: pullRequest.headSha || undefined,
@@ -37497,6 +37509,7 @@ exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
 exports.parseInlineSeverity = parseInlineSeverity;
+exports.prepareUnanchoredFindings = prepareUnanchoredFindings;
 exports.parseSummaryMarker = parseSummaryMarker;
 exports.replaceSummaryMarkerMergeBase = replaceSummaryMarkerMergeBase;
 exports.renderSummaryBody = renderSummaryBody;
@@ -37622,7 +37635,7 @@ function truncateMarkerText(value, maxChars) {
     }
     return `${value.slice(0, maxChars - 3)}...`;
 }
-function prepareUnanchoredForMarker(findings) {
+function prepareUnanchoredFindings(findings) {
     const byKey = new Map();
     for (const finding of findings) {
         const prepared = {
@@ -37639,7 +37652,8 @@ function prepareUnanchoredForMarker(findings) {
             byKey.set(key, prepared);
         }
     }
-    const kept = [...byKey.values()];
+    const candidates = [...byKey.values()];
+    const kept = [...candidates];
     const encodedLength = (items) => Buffer.from(JSON.stringify(items), 'utf8').toString('base64url').length;
     while (kept.length > 0 && encodedLength(kept) > MAX_UNANCHORED_MARKER_CHARS) {
         let lowestIndex = 0;
@@ -37651,7 +37665,7 @@ function prepareUnanchoredForMarker(findings) {
         }
         kept.splice(lowestIndex, 1);
     }
-    return kept.length > 0 ? kept : undefined;
+    return { findings: kept, dropped: candidates.length - kept.length };
 }
 /** Parses the marker written by {@link renderSummaryBody}. */
 function parseSummaryMarker(body) {
@@ -37684,15 +37698,14 @@ function replaceSummaryMarkerMergeBase(body, mergeBaseSha) {
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];
-    const unanchoredFindings = options.unanchoredFindings
-        ? prepareUnanchoredForMarker(options.unanchoredFindings)
-        : undefined;
+    const preparedUnanchored = prepareUnanchoredFindings(options.unanchoredFindings ?? unanchored);
+    const storedUnanchored = options.unanchoredFindings ? preparedUnanchored.findings : undefined;
     const marker = [
         `:model=${model}`,
         options.headSha ? `:sha=${options.headSha}` : '',
         options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
-        unanchoredFindings && unanchoredFindings.length > 0
-            ? `:unanchored=${Buffer.from(JSON.stringify(unanchoredFindings), 'utf8').toString('base64url')}`
+        storedUnanchored && storedUnanchored.length > 0
+            ? `:unanchored=${Buffer.from(JSON.stringify(storedUnanchored), 'utf8').toString('base64url')}`
             : '',
     ].join('');
     lines.push(`${exports.MARKER_SUMMARY}${marker} -->`);
@@ -37706,10 +37719,10 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         lines.push(`_Incremental review: only the ${files} file${files === 1 ? '' : 's'} that changed since \`${since.slice(0, 7)}\` were re-reviewed; findings on unchanged files are from the previous review._`);
         lines.push('');
     }
-    if (unanchored.length > 0) {
+    if (preparedUnanchored.findings.length > 0) {
         lines.push('### Other observations');
         lines.push('');
-        for (const finding of unanchored) {
+        for (const finding of preparedUnanchored.findings) {
             lines.push(`- **\`${finding.severity}\`** ${finding.title} - \`${finding.path}\` (line ${finding.line})`);
             if (finding.body) {
                 lines.push(`  ${finding.body.replace(/\n+/g, ' ')}`);

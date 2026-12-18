@@ -113,7 +113,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `reasoning_effort` | model default | Thinking budget for reasoning models: `low`, `medium`, `high`. |
 | `temperature` | `0.2` | Sampling temperature. |
 | `fail_on` | `none` | Fail the job when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored findings listed under "Other observations" count by default. |
-| `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They are recorded in the summary comment and, like inline comments, persist across incremental runs until their file is re-reviewed or a full review replaces them. Set to `false` to only gate on anchored inline findings. |
+| `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They are recorded in the summary comment and, like inline comments, persist across incremental runs until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
 | `incremental` | `true` | On pushes to an already-reviewed pull request, only re-review the files that changed since the last review. Set to `false` to always review the full diff. |
 | `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when this is `false`, but keeping it also avoids starting a runner on every draft push; remove it only together with setting this to `true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
@@ -154,7 +154,7 @@ On the currently pinned release, `summary`, `findings_count`, and `comment_id` a
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review is always posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored findings listed under "Other observations" (set `fail_on_unanchored: false` to gate only on inline findings). Combine it with a required status check to block merges.
+The review is always posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored findings listed under "Other observations" (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Combine it with a required status check to block merges.
 
 ## Review profiles
 

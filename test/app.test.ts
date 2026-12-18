@@ -488,12 +488,34 @@ describe('run', () => {
     );
 
     assert.equal(recorded.prompts.length, 0);
-    assert.equal(recorded.outputs.failed, 'true');
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'true',
+    });
     assert.equal(recorded.failures.length, 1);
     assert.match(recorded.failures[0] ?? '', /unanchored finding/);
   });
 
-  it('logs degraded fail gate when the previous marker cannot be read on an early return', async () => {
+  it('fails closed when persisted findings cannot be read on an early return with fail_on set', async () => {
+    const seed = { issueCommentsError: new Error('comments API failed') };
+
+    await run(
+      deps(recorded, { loadConfig: () => config({ failOn: 'critical' }) }, [], {}, seed),
+    );
+
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'true',
+    });
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /Could not read persisted review findings/);
+  });
+
+  it('logs degraded fail gate when the previous marker cannot be read and fail_on is none', async () => {
     const logs: string[] = [];
     const seed = { issueCommentsError: new Error('comments API failed') };
 
@@ -501,7 +523,12 @@ describe('run', () => {
       deps(recorded, { info: (message) => logs.push(message) }, [], {}, seed),
     );
 
-    assert.equal(recorded.outputs.failed, 'false');
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'false',
+    });
     assert.ok(
       logs.some((line) => /Persisted unanchored findings could not be read.*not counted toward fail_on/i.test(line)),
     );
@@ -535,7 +562,12 @@ describe('run', () => {
       ),
     );
 
-    assert.equal(recorded.outputs.failed, 'false');
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'false',
+    });
     assert.equal(recorded.failures.length, 0);
   });
 
@@ -556,7 +588,12 @@ describe('run', () => {
     await run(deps(recorded, {}, []));
 
     assert.equal(recorded.created.length, 0);
-    assert.equal(recorded.outputs.summary, undefined);
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'false',
+    });
   });
 
   it('does nothing when every file is filtered out', async () => {
@@ -1275,33 +1312,18 @@ describe('run', () => {
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
     });
 
-    it('falls back with the real cause when reading the previous marker fails', async () => {
-      const logs: string[] = [];
+    it('fails fast when reading the previous marker fails in incremental mode', async () => {
       const seed = {
         issueCommentsError: new Error('comments API failed'),
         compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
       };
 
-      await run(
-        deps(
-          recorded,
-          {
-            info: (message) => logs.push(message),
-            loadConfig: () => config({ postReview: false }),
-          },
-          twoFiles,
-          {},
-          seed,
-        ),
+      await assert.rejects(
+        run(deps(recorded, {}, twoFiles, {}, seed)),
+        /comments API failed/,
       );
 
-      const prompt = recorded.prompts.join('\n');
-      assert.match(prompt, /src\/app\.ts/);
-      assert.match(prompt, /src\/other\.ts/);
-      assert.ok(
-        logs.some((line) => /Could not read the previous review marker.*full review/i.test(line)),
-      );
-      assert.equal(recorded.warnings.length, 0);
+      assert.equal(recorded.prompts.length, 0);
     });
 
     it('preserves anchored, unanchored and carried-over sources in the failure log', async () => {
@@ -1418,9 +1440,9 @@ describe('run', () => {
               {
                 path: 'src/other.ts',
                 line: 4,
-                severity: 'critical',
+                severity: 'minor',
                 title: 'Repeated issue',
-                body: 'Still applies.',
+                body: 'Re-reported as minor.',
               },
             ],
           }),
@@ -1436,6 +1458,67 @@ describe('run', () => {
       const payload = /:unanchored=([A-Za-z0-9_-]+)/.exec(body)?.[1] ?? '';
       const stored = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
       assert.equal(stored.length, 1);
+      assert.equal(stored[0].severity, 'critical');
+      assert.equal(recorded.outputs.failed, 'true');
+    });
+
+    it('drops a carried-over unanchored finding when its file is re-reviewed without it', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'critical',
+            title: 'Old unanchored',
+            body: 'Was fixed.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        compare: { behind_by: 0, files: [{ filename: 'src/other.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { ...noFindings, loadConfig: () => config({ failOn: 'critical' }) }, twoFiles, {}, seed),
+      );
+
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.doesNotMatch(String(recorded.updated[0]?.body), /Old unanchored/);
+      assert.doesNotMatch(String(recorded.updated[0]?.body), /:unanchored=/);
+    });
+
+    it('counts carried inline findings with post_review false on the main path', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/other.ts',
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () => config({ failOn: 'major', postReview: false }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {
