@@ -128,7 +128,7 @@ describe('chunkDiffs', () => {
       buildFileDiff({ filename: 'b.ts', status: 'modified', additions: 1, deletions: 0, patch: '@@ -1 +1 @@\n+b' }),
     ];
 
-    assert.equal(chunkDiffs(diffs, 100_000).length, 1);
+    assert.equal(chunkDiffs(diffs, 100_000).chunks.length, 1);
   });
 
   it('splits diffs that exceed the budget', () => {
@@ -142,10 +142,11 @@ describe('chunkDiffs', () => {
       }),
     );
 
-    const chunks = chunkDiffs(diffs, 500);
+    const { chunks, oversized } = chunkDiffs(diffs, 500);
 
     assert.ok(chunks.length > 1);
     assert.equal(chunks.flat().length, 10);
+    assert.deepEqual(oversized, []);
   });
 
   it('puts an oversized file in a chunk of its own', () => {
@@ -153,9 +154,10 @@ describe('chunkDiffs', () => {
       buildFileDiff({ filename: 'huge.ts', status: 'modified', additions: 1, deletions: 0, patch: `@@ -1 +1 @@\n+${'x'.repeat(5000)}` }),
     ];
 
-    const chunks = chunkDiffs(diffs, 100);
+    const { chunks, oversized } = chunkDiffs(diffs, 100);
 
     assert.equal(chunks.length, 1);
     assert.equal(chunks[0]?.length, 1);
+    assert.deepEqual(oversized, ['huge.ts']);
   });
 });

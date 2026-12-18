@@ -150,12 +150,19 @@ export function matchesAnyGlob(path: string, patterns: string[]): boolean {
   return patterns.some((pattern) => globToRegExp(pattern).test(path));
 }
 
+export interface ChunkedDiffs {
+  chunks: FileDiff[][];
+  /** Files whose rendered diff alone exceeds maxChars and will be truncated. */
+  oversized: string[];
+}
+
 /**
  * Splits the diff into chunks that each fit inside `maxChars`, so that large
  * pull requests are reviewed over several requests instead of being truncated.
  */
-export function chunkDiffs(diffs: FileDiff[], maxChars: number): FileDiff[][] {
+export function chunkDiffs(diffs: FileDiff[], maxChars: number): ChunkedDiffs {
   const chunks: FileDiff[][] = [];
+  const oversized: string[] = [];
   let current: FileDiff[] = [];
   let currentSize = 0;
 
@@ -171,6 +178,7 @@ export function chunkDiffs(diffs: FileDiff[], maxChars: number): FileDiff[][] {
         currentSize = 0;
       }
       chunks.push([diff]);
+      oversized.push(diff.path);
       continue;
     }
 
@@ -188,7 +196,7 @@ export function chunkDiffs(diffs: FileDiff[], maxChars: number): FileDiff[][] {
     chunks.push(current);
   }
 
-  return chunks;
+  return { chunks, oversized };
 }
 
 /** Truncates a rendered diff to `maxChars`, keeping the head of the text. */

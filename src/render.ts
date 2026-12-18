@@ -4,6 +4,7 @@ export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
 export const MARKER_INLINE = '<!-- ollama-review-action:inline';
+export const MAX_SKIPPED_FILES_LISTED = 20;
 
 export function severityEmoji(severity: Severity): string {
   switch (severity) {
@@ -284,8 +285,14 @@ export function renderSummaryBody(
   if (options.skippedFiles && options.skippedFiles.length > 0) {
     lines.push('### Not reviewed');
     lines.push('');
-    for (const skipped of options.skippedFiles) {
-      lines.push(`- \`${skipped.path}\` - ${skipped.reason}`);
+    const listedSkipped = options.skippedFiles.slice(0, MAX_SKIPPED_FILES_LISTED);
+    for (const skipped of listedSkipped) {
+      const detail =
+        skipped.reason === 'budget exhausted' ? ' (partially reviewed; diff truncated)' : '';
+      lines.push(`- \`${skipped.path}\` - ${skipped.reason}${detail}`);
+    }
+    if (options.skippedFiles.length > listedSkipped.length) {
+      lines.push(`- and ${options.skippedFiles.length - listedSkipped.length} more (see the job log)`);
     }
     lines.push('');
   }

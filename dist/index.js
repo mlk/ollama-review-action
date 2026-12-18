@@ -36198,13 +36198,14 @@ async function run(deps = exports.defaultDeps) {
         }
     }
     const systemPrompt = (0, prompt_1.systemPromptFor)(config.profile);
-    for (const diff of reviewed) {
-        if ((0, diff_1.renderDiff)([diff]).length > config.maxDiffChars) {
-            deps.info(`${diff.path} exceeds max_diff_chars and will be truncated (budget exhausted).`);
-            skippedFiles.push({ path: diff.path, reason: 'budget exhausted' });
-        }
+    const { chunks, oversized } = (0, diff_1.chunkDiffs)(reviewed, config.maxDiffChars);
+    for (const path of oversized) {
+        deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
+        skippedFiles.push({ path, reason: 'budget exhausted' });
     }
-    const chunks = (0, diff_1.chunkDiffs)(reviewed, config.maxDiffChars);
+    if (skippedFiles.length > render_1.MAX_SKIPPED_FILES_LISTED) {
+        deps.info(`${skippedFiles.length - render_1.MAX_SKIPPED_FILES_LISTED} skipped file(s) are not listed in the summary (see the job log).`);
+    }
     deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
     const summaries = [];
     const findings = [];
@@ -36609,6 +36610,7 @@ function matchesAnyGlob(path, patterns) {
  */
 function chunkDiffs(diffs, maxChars) {
     const chunks = [];
+    const oversized = [];
     let current = [];
     let currentSize = 0;
     for (const diff of diffs) {
@@ -36622,6 +36624,7 @@ function chunkDiffs(diffs, maxChars) {
                 currentSize = 0;
             }
             chunks.push([diff]);
+            oversized.push(diff.path);
             continue;
         }
         if (currentSize + size > maxChars && current.length > 0) {
@@ -36635,7 +36638,7 @@ function chunkDiffs(diffs, maxChars) {
     if (current.length > 0) {
         chunks.push(current);
     }
-    return chunks;
+    return { chunks, oversized };
 }
 /** Truncates a rendered diff to `maxChars`, keeping the head of the text. */
 function truncate(text, maxChars) {
@@ -37513,7 +37516,7 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.MARKER_INLINE = exports.MARKER_SUMMARY = void 0;
+exports.MAX_SKIPPED_FILES_LISTED = exports.MARKER_INLINE = exports.MARKER_SUMMARY = void 0;
 exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
@@ -37527,6 +37530,7 @@ exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
 exports.MARKER_INLINE = '<!-- ollama-review-action:inline';
+exports.MAX_SKIPPED_FILES_LISTED = 20;
 function severityEmoji(severity) {
     switch (severity) {
         case 'blocker':
@@ -37742,8 +37746,13 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
     if (options.skippedFiles && options.skippedFiles.length > 0) {
         lines.push('### Not reviewed');
         lines.push('');
-        for (const skipped of options.skippedFiles) {
-            lines.push(`- \`${skipped.path}\` - ${skipped.reason}`);
+        const listedSkipped = options.skippedFiles.slice(0, exports.MAX_SKIPPED_FILES_LISTED);
+        for (const skipped of listedSkipped) {
+            const detail = skipped.reason === 'budget exhausted' ? ' (partially reviewed; diff truncated)' : '';
+            lines.push(`- \`${skipped.path}\` - ${skipped.reason}${detail}`);
+        }
+        if (options.skippedFiles.length > listedSkipped.length) {
+            lines.push(`- and ${options.skippedFiles.length - listedSkipped.length} more (see the job log)`);
         }
         lines.push('');
     }

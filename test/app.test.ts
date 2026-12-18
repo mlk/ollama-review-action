@@ -656,7 +656,11 @@ describe('run', () => {
 
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /`src\/app\.ts` - budget exhausted/);
-    assert.ok(logs.some((line) => /budget exhausted/i.test(line)));
+    assert.match(String(summary?.body), /partially reviewed/);
+    assert.ok(logs.some((line) => /exceeds max_diff_chars/i.test(line)));
+    const prompt = recorded.prompts.join('\n');
+    assert.match(prompt, /src\/app\.ts/);
+    assert.match(prompt, /diff truncated at 100 characters/);
   });
 
   it('does nothing when there are no changed files', async () => {
@@ -1594,6 +1598,22 @@ describe('run', () => {
 
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
+    });
+
+    it('keeps skipped files from the full PR file list in Not reviewed during incremental runs', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const filesWithSkipped = [
+        ...twoFiles,
+        { filename: 'big.bin', status: 'modified', additions: 1, deletions: 0 },
+      ];
+
+      await run(deps(recorded, {}, filesWithSkipped, {}, seed));
+
+      assert.match(String(recorded.updated[0]?.body), /### Not reviewed/);
+      assert.match(String(recorded.updated[0]?.body), /`big\.bin` - missing patch/);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {

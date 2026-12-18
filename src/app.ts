@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, MAX_SKIPPED_FILES_LISTED, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
 import { selectFilesWithReasons } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, TokenUsage } from './types';
 
@@ -379,14 +379,16 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   const systemPrompt = systemPromptFor(config.profile);
 
-  for (const diff of reviewed) {
-    if (renderDiff([diff]).length > config.maxDiffChars) {
-      deps.info(`${diff.path} exceeds max_diff_chars and will be truncated (budget exhausted).`);
-      skippedFiles.push({ path: diff.path, reason: 'budget exhausted' });
-    }
+  const { chunks, oversized } = chunkDiffs(reviewed, config.maxDiffChars);
+  for (const path of oversized) {
+    deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
+    skippedFiles.push({ path, reason: 'budget exhausted' });
   }
-
-  const chunks = chunkDiffs(reviewed, config.maxDiffChars);
+  if (skippedFiles.length > MAX_SKIPPED_FILES_LISTED) {
+    deps.info(
+      `${skippedFiles.length - MAX_SKIPPED_FILES_LISTED} skipped file(s) are not listed in the summary (see the job log).`,
+    );
+  }
   deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
 
   const summaries: string[] = [];

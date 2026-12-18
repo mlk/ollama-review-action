@@ -261,6 +261,18 @@ describe('renderSummaryBody', () => {
     assert.doesNotMatch(body, /Not reviewed/);
   });
 
+  it('caps the Not reviewed list and notes overflow', () => {
+    const skippedFiles = Array.from({ length: 25 }, (_, index) => ({
+      path: `file-${index}.ts`,
+      reason: 'over max_files' as const,
+    }));
+
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, { skippedFiles });
+
+    assert.equal((body.match(/^- `file-/gm) ?? []).length, 20);
+    assert.match(body, /- and 5 more \(see the job log\)/);
+  });
+
   it('adds an incremental note when only some files were reviewed', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
       headSha: 'abc1234def',
