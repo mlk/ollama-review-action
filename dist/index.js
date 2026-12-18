@@ -35974,25 +35974,58 @@ function addChangedPaths(changedPaths, files) {
         }
     }
 }
-function worstSeverity(severities) {
+function failCandidates(severities, source) {
+    return severities.map((severity) => ({ severity, source }));
+}
+function worstCandidate(candidates) {
     let worst;
-    for (const severity of severities) {
-        if (!worst || types_1.SEVERITIES.indexOf(severity) > types_1.SEVERITIES.indexOf(worst)) {
-            worst = severity;
+    const sources = new Set();
+    for (const candidate of candidates) {
+        if (!worst || types_1.SEVERITIES.indexOf(candidate.severity) > types_1.SEVERITIES.indexOf(worst)) {
+            worst = candidate.severity;
+            sources.clear();
+            sources.add(candidate.source);
+        }
+        else if (candidate.severity === worst) {
+            sources.add(candidate.source);
         }
     }
-    return worst;
+    return worst ? { severity: worst, sources: [...sources] } : undefined;
+}
+function describeFailSources(sources) {
+    if (sources.length === 1) {
+        switch (sources[0]) {
+            case 'anchored':
+                return 'an anchored finding';
+            case 'unanchored':
+                return 'an unanchored finding';
+            case 'carried':
+                return 'a carried-over inline finding';
+        }
+    }
+    const labels = {
+        anchored: 'anchored',
+        unanchored: 'unanchored',
+        carried: 'carried-over inline',
+    };
+    const sourceLabels = sources.map((source) => labels[source]);
+    return `${sourceLabels.slice(0, -1).join(', ')} and ${sourceLabels[sourceLabels.length - 1]} findings`;
 }
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
     const octokit = deps.getOctokit(config.token);
-    const applyFailGate = (severities) => {
-        const worst = worstSeverity(severities);
-        const failed = worst !== undefined && config.failOn !== 'none' && (0, types_1.meetsThreshold)(worst, config.failOn);
+    const applyFailGate = (candidates) => {
+        const worst = worstCandidate(candidates);
+        const failed = worst !== undefined && config.failOn !== 'none' && (0, types_1.meetsThreshold)(worst.severity, config.failOn);
         deps.setOutput('failed', failed ? 'true' : 'false');
         if (failed && worst) {
-            deps.setFailed(`The review found a ${worst} severity issue (fail_on=${config.failOn}).`);
+            deps.setFailed(`The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(worst.sources)}.`);
         }
+    };
+    const setNeutralOutputs = () => {
+        deps.setOutput('summary', '');
+        deps.setOutput('findings_count', 0);
+        deps.setOutput('comment_id', '');
     };
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
@@ -36005,16 +36038,49 @@ async function run(deps = exports.defaultDeps) {
         return;
     }
     deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
+    let previous;
+    let previousLoaded = false;
+    let previousError;
+    const loadPrevious = async () => {
+        if (previousLoaded) {
+            return;
+        }
+        previousLoaded = true;
+        try {
+            previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
+        }
+        catch (error) {
+            previousError = error;
+        }
+    };
+    const applyCarriedGate = async () => {
+        await loadPrevious();
+        if (previousError && config.failOn !== 'none') {
+            deps.setOutput('failed', 'true');
+            deps.setFailed(`Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`);
+            return;
+        }
+        if (previousError) {
+            deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
+        }
+        const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
+        const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
+            ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
+            : [];
+        applyFailGate([...carried, ...unanchoredCandidates]);
+    };
     const files = await (0, github_2.fetchChangedFiles)(octokit, pullRequest.number);
     if (files.length === 0) {
         deps.info('No changed files to review.');
-        applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+        setNeutralOutputs();
+        await applyCarriedGate();
         return;
     }
     const selected = (0, select_1.selectFiles)(files, config.excludePaths, config.maxFiles);
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
-        applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+        setNeutralOutputs();
+        await applyCarriedGate();
         return;
     }
     // Narrow to the files that changed since the last review, so a synchronize
@@ -36034,7 +36100,10 @@ async function run(deps = exports.defaultDeps) {
         mergeBaseError = error.message;
     }
     if (config.incremental) {
-        const previous = await (0, github_2.fetchPreviousReviewMarker)(octokit, pullRequest.number, render_1.MARKER_SUMMARY);
+        await loadPrevious();
+        if (previousError) {
+            throw previousError;
+        }
         if (!previous) {
             deps.info('No previous review found for this pull request - doing a full review.');
         }
@@ -36052,7 +36121,8 @@ async function run(deps = exports.defaultDeps) {
             const changedPaths = new Set();
             if (!mergeBaseMoved && !headChanged) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
-                applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                setNeutralOutputs();
+                await applyCarriedGate();
                 return;
             }
             const tryCompare = async (from, to, describe) => {
@@ -36097,7 +36167,8 @@ async function run(deps = exports.defaultDeps) {
                     (diff.previousPath !== undefined && changedPaths.has(diff.previousPath)));
                 if (narrowed.length === 0) {
                     deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
-                    applyFailGate(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE));
+                    setNeutralOutputs();
+                    await applyCarriedGate();
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
                     }
@@ -36162,10 +36233,27 @@ async function run(deps = exports.defaultDeps) {
     }
     const summary = summaries.join('\n\n') || 'The model did not return a summary for this pull request.';
     const { anchored, unanchored } = (0, github_2.anchorFindings)(findings, reviewed);
-    deps.info(`${anchored.length} anchored finding(s), ${unanchored.length} unanchored.`);
-    const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, unanchored, sawUsage ? totalUsage : undefined, {
+    // Paths whose previous inline comments are replaced with this run's findings:
+    // exactly the files that were re-reviewed (plus their old names on renames).
+    const reReviewedPaths = incrementalSince
+        ? new Set(reviewed.flatMap((diff) => diff.previousPath ? [diff.path, diff.previousPath] : [diff.path]))
+        : undefined;
+    const carriedUnanchored = reReviewedPaths && previous?.unanchoredFindings
+        ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+        : [];
+    const preparedUnanchored = (0, render_1.prepareUnanchoredFindings)([
+        ...carriedUnanchored,
+        ...unanchored,
+    ]);
+    if (preparedUnanchored.dropped > 0) {
+        deps.info(`${preparedUnanchored.dropped} unanchored finding(s) exceeded the summary-marker budget and were not persisted for later runs.`);
+    }
+    const allUnanchored = preparedUnanchored.findings;
+    deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
+    const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         headSha: pullRequest.headSha || undefined,
         mergeBaseSha: currentMergeBase,
+        unanchoredFindings: allUnanchored,
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -36190,11 +36278,6 @@ async function run(deps = exports.defaultDeps) {
     let carriedSeverities = [];
     if (config.postReview) {
         summaryCommentId = String(await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, body, render_1.MARKER_SUMMARY));
-        // Paths whose previous inline comments are replaced with this run's findings:
-        // exactly the files that were re-reviewed (plus their old names on renames).
-        const reReviewedPaths = incrementalSince
-            ? new Set(reviewed.flatMap((diff) => diff.previousPath ? [diff.path, diff.previousPath] : [diff.path]))
-            : undefined;
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, reReviewedPaths);
         carriedSeverities = result.carriedSeverities;
     }
@@ -36212,7 +36295,13 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('summary', summary);
     deps.setOutput('findings_count', anchored.length);
     deps.setOutput('comment_id', summaryCommentId);
-    applyFailGate([...anchored.map((finding) => finding.severity), ...carriedSeverities]);
+    applyFailGate([
+        ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
+        ...(config.failOnUnanchored
+            ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
+            : []),
+        ...failCandidates(carriedSeverities, 'carried'),
+    ]);
 }
 
 
@@ -36359,6 +36448,7 @@ function loadConfig() {
         temperature,
         profile: profileRaw,
         failOn: failOnRaw,
+        failOnUnanchored: getBoolInput('fail_on_unanchored', true),
         postReview: getBoolInput('post_review', true),
         incremental: getBoolInput('incremental', true),
         reviewDrafts: getBoolInput('review_drafts', false),
@@ -37409,7 +37499,7 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
 /***/ }),
 
 /***/ 7055:
-/***/ ((__unused_webpack_module, exports) => {
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
 
@@ -37419,9 +37509,11 @@ exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.renderFindingBody = renderFindingBody;
 exports.parseInlineSeverity = parseInlineSeverity;
+exports.prepareUnanchoredFindings = prepareUnanchoredFindings;
 exports.parseSummaryMarker = parseSummaryMarker;
 exports.replaceSummaryMarkerMergeBase = replaceSummaryMarkerMergeBase;
 exports.renderSummaryBody = renderSummaryBody;
+const types_1 = __nccwpck_require__(6141);
 exports.MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
 // Comments may carry attributes, e.g. `<!-- ollama-review-action:inline severity=major -->`.
@@ -37499,6 +37591,82 @@ const SUMMARY_MARKER_RE = new RegExp(`${exports.MARKER_SUMMARY}[^>]*-->`);
 const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
+const UNANCHORED_FIELD_RE = /:unanchored=([A-Za-z0-9_-]+)/;
+const MAX_UNANCHORED_TITLE_CHARS = 120;
+const MAX_UNANCHORED_BODY_CHARS = 500;
+const MAX_UNANCHORED_MARKER_CHARS = 8_000;
+function parseUnanchoredFindings(raw) {
+    try {
+        const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+        if (!Array.isArray(parsed)) {
+            return undefined;
+        }
+        const findings = [];
+        for (const item of parsed) {
+            if (item === null || typeof item !== 'object') {
+                continue;
+            }
+            const record = item;
+            if (typeof record.path !== 'string' ||
+                typeof record.line !== 'number' ||
+                typeof record.title !== 'string' ||
+                typeof record.body !== 'string' ||
+                typeof record.severity !== 'string' ||
+                !(0, types_1.isSeverity)(record.severity)) {
+                continue;
+            }
+            findings.push({
+                path: record.path,
+                line: record.line,
+                severity: record.severity,
+                title: record.title,
+                body: record.body,
+            });
+        }
+        return findings;
+    }
+    catch {
+        return undefined;
+    }
+}
+function truncateMarkerText(value, maxChars) {
+    if (value.length <= maxChars) {
+        return value;
+    }
+    return `${value.slice(0, maxChars - 3)}...`;
+}
+function prepareUnanchoredFindings(findings) {
+    const byKey = new Map();
+    for (const finding of findings) {
+        const prepared = {
+            path: finding.path,
+            line: finding.line,
+            severity: finding.severity,
+            title: truncateMarkerText(finding.title, MAX_UNANCHORED_TITLE_CHARS),
+            body: truncateMarkerText(finding.body, MAX_UNANCHORED_BODY_CHARS),
+        };
+        const key = `${prepared.path}\u0000${prepared.title}`;
+        const existing = byKey.get(key);
+        if (!existing ||
+            types_1.SEVERITIES.indexOf(prepared.severity) >= types_1.SEVERITIES.indexOf(existing.severity)) {
+            byKey.set(key, prepared);
+        }
+    }
+    const candidates = [...byKey.values()];
+    const kept = [...candidates];
+    const encodedLength = (items) => Buffer.from(JSON.stringify(items), 'utf8').toString('base64url').length;
+    while (kept.length > 0 && encodedLength(kept) > MAX_UNANCHORED_MARKER_CHARS) {
+        let lowestIndex = 0;
+        for (let index = 1; index < kept.length; index += 1) {
+            if (types_1.SEVERITIES.indexOf(kept[index].severity) <
+                types_1.SEVERITIES.indexOf(kept[lowestIndex].severity)) {
+                lowestIndex = index;
+            }
+        }
+        kept.splice(lowestIndex, 1);
+    }
+    return { findings: kept, dropped: candidates.length - kept.length };
+}
 /** Parses the marker written by {@link renderSummaryBody}. */
 function parseSummaryMarker(body) {
     const marker = SUMMARY_MARKER_RE.exec(body);
@@ -37507,9 +37675,14 @@ function parseSummaryMarker(body) {
     }
     const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
     const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
+    const unanchoredRaw = UNANCHORED_FIELD_RE.exec(marker[0])?.[1];
+    const unanchoredFindings = unanchoredRaw
+        ? parseUnanchoredFindings(unanchoredRaw)
+        : undefined;
     return {
         ...(headSha ? { headSha } : {}),
         ...(mergeBaseSha ? { mergeBaseSha } : {}),
+        ...(unanchoredFindings && unanchoredFindings.length > 0 ? { unanchoredFindings } : {}),
     };
 }
 /** Rewrites the merge-base field in a summary comment's marker, leaving everything else untouched. */
@@ -37525,10 +37698,15 @@ function replaceSummaryMarkerMergeBase(body, mergeBaseSha) {
 }
 function renderSummaryBody(model, summary, findings, unanchored, usage, options = {}) {
     const lines = [];
+    const preparedUnanchored = prepareUnanchoredFindings(options.unanchoredFindings ?? unanchored);
+    const storedUnanchored = options.unanchoredFindings ? preparedUnanchored.findings : undefined;
     const marker = [
         `:model=${model}`,
         options.headSha ? `:sha=${options.headSha}` : '',
         options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
+        storedUnanchored && storedUnanchored.length > 0
+            ? `:unanchored=${Buffer.from(JSON.stringify(storedUnanchored), 'utf8').toString('base64url')}`
+            : '',
     ].join('');
     lines.push(`${exports.MARKER_SUMMARY}${marker} -->`);
     lines.push('');
@@ -37541,10 +37719,10 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         lines.push(`_Incremental review: only the ${files} file${files === 1 ? '' : 's'} that changed since \`${since.slice(0, 7)}\` were re-reviewed; findings on unchanged files are from the previous review._`);
         lines.push('');
     }
-    if (unanchored.length > 0) {
+    if (preparedUnanchored.findings.length > 0) {
         lines.push('### Other observations');
         lines.push('');
-        for (const finding of unanchored) {
+        for (const finding of preparedUnanchored.findings) {
             lines.push(`- **\`${finding.severity}\`** ${finding.title} - \`${finding.path}\` (line ${finding.line})`);
             if (finding.body) {
                 lines.push(`  ${finding.body.replace(/\n+/g, ' ')}`);

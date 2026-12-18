@@ -1,4 +1,4 @@
-import { Finding, Severity, TokenUsage } from './types';
+import { Finding, isSeverity, SEVERITIES, Severity, TokenUsage } from './types';
 
 export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 // Prefix shared by every marker this action writes into an inline review comment.
@@ -87,12 +87,103 @@ const SUMMARY_MARKER_RE = new RegExp(`${MARKER_SUMMARY}[^>]*-->`);
 const HEAD_SHA_FIELD_RE = /:sha=([^\s>:]{6,64})/i;
 const MERGE_BASE_FIELD_RE = /:merge-base=([^\s>:]{6,64})/i;
 const MERGE_BASE_REPLACE_RE = /:merge-base=[^\s>:]+/i;
+const UNANCHORED_FIELD_RE = /:unanchored=([A-Za-z0-9_-]+)/;
+const MAX_UNANCHORED_TITLE_CHARS = 120;
+const MAX_UNANCHORED_BODY_CHARS = 500;
+const MAX_UNANCHORED_MARKER_CHARS = 8_000;
 
 export interface SummaryMarker {
   /** Head commit the previous review covered, if recorded. */
   headSha?: string;
   /** Merge base between the base branch and that head, if recorded. */
   mergeBaseSha?: string;
+  /** Unanchored findings from that review, if recorded. */
+  unanchoredFindings?: Finding[];
+}
+
+function parseUnanchoredFindings(raw: string): Finding[] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (!Array.isArray(parsed)) {
+      return undefined;
+    }
+    const findings: Finding[] = [];
+    for (const item of parsed) {
+      if (item === null || typeof item !== 'object') {
+        continue;
+      }
+      const record = item as Record<string, unknown>;
+      if (
+        typeof record.path !== 'string' ||
+        typeof record.line !== 'number' ||
+        typeof record.title !== 'string' ||
+        typeof record.body !== 'string' ||
+        typeof record.severity !== 'string' ||
+        !isSeverity(record.severity)
+      ) {
+        continue;
+      }
+      findings.push({
+        path: record.path,
+        line: record.line,
+        severity: record.severity,
+        title: record.title,
+        body: record.body,
+      });
+    }
+    return findings;
+  } catch {
+    return undefined;
+  }
+}
+
+function truncateMarkerText(value: string, maxChars: number): string {
+  if (value.length <= maxChars) {
+    return value;
+  }
+  return `${value.slice(0, maxChars - 3)}...`;
+}
+
+export function prepareUnanchoredFindings(findings: Finding[]): {
+  findings: Finding[];
+  dropped: number;
+} {
+  const byKey = new Map<string, Finding>();
+  for (const finding of findings) {
+    const prepared: Finding = {
+      path: finding.path,
+      line: finding.line,
+      severity: finding.severity,
+      title: truncateMarkerText(finding.title, MAX_UNANCHORED_TITLE_CHARS),
+      body: truncateMarkerText(finding.body, MAX_UNANCHORED_BODY_CHARS),
+    };
+    const key = `${prepared.path}\u0000${prepared.title}`;
+    const existing = byKey.get(key);
+    if (
+      !existing ||
+      SEVERITIES.indexOf(prepared.severity) >= SEVERITIES.indexOf(existing.severity)
+    ) {
+      byKey.set(key, prepared);
+    }
+  }
+
+  const candidates = [...byKey.values()];
+  const kept = [...candidates];
+  const encodedLength = (items: Finding[]): number =>
+    Buffer.from(JSON.stringify(items), 'utf8').toString('base64url').length;
+  while (kept.length > 0 && encodedLength(kept) > MAX_UNANCHORED_MARKER_CHARS) {
+    let lowestIndex = 0;
+    for (let index = 1; index < kept.length; index += 1) {
+      if (
+        SEVERITIES.indexOf(kept[index]!.severity) <
+        SEVERITIES.indexOf(kept[lowestIndex]!.severity)
+      ) {
+        lowestIndex = index;
+      }
+    }
+    kept.splice(lowestIndex, 1);
+  }
+  return { findings: kept, dropped: candidates.length - kept.length };
 }
 
 /** Parses the marker written by {@link renderSummaryBody}. */
@@ -103,9 +194,14 @@ export function parseSummaryMarker(body: string): SummaryMarker {
   }
   const headSha = HEAD_SHA_FIELD_RE.exec(marker[0])?.[1];
   const mergeBaseSha = MERGE_BASE_FIELD_RE.exec(marker[0])?.[1];
+  const unanchoredRaw = UNANCHORED_FIELD_RE.exec(marker[0])?.[1];
+  const unanchoredFindings = unanchoredRaw
+    ? parseUnanchoredFindings(unanchoredRaw)
+    : undefined;
   return {
     ...(headSha ? { headSha } : {}),
     ...(mergeBaseSha ? { mergeBaseSha } : {}),
+    ...(unanchoredFindings && unanchoredFindings.length > 0 ? { unanchoredFindings } : {}),
   };
 }
 
@@ -126,6 +222,8 @@ export interface SummaryBodyOptions {
   headSha?: string;
   /** Merge base of the comparison this review covers. Recorded so base rewrites/retargets are detected. */
   mergeBaseSha?: string;
+  /** Unanchored findings, recorded so early returns and incremental runs keep them. */
+  unanchoredFindings?: Finding[];
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
 }
@@ -140,10 +238,17 @@ export function renderSummaryBody(
 ): string {
   const lines: string[] = [];
 
+  const preparedUnanchored = prepareUnanchoredFindings(options.unanchoredFindings ?? unanchored);
+  const storedUnanchored = options.unanchoredFindings ? preparedUnanchored.findings : undefined;
   const marker = [
     `:model=${model}`,
     options.headSha ? `:sha=${options.headSha}` : '',
     options.mergeBaseSha ? `:merge-base=${options.mergeBaseSha}` : '',
+    storedUnanchored && storedUnanchored.length > 0
+      ? `:unanchored=${Buffer.from(JSON.stringify(storedUnanchored), 'utf8').toString(
+          'base64url',
+        )}`
+      : '',
   ].join('');
   lines.push(`${MARKER_SUMMARY}${marker} -->`);
   lines.push('');
@@ -160,10 +265,10 @@ export function renderSummaryBody(
     lines.push('');
   }
 
-  if (unanchored.length > 0) {
+  if (preparedUnanchored.findings.length > 0) {
     lines.push('### Other observations');
     lines.push('');
-    for (const finding of unanchored) {
+    for (const finding of preparedUnanchored.findings) {
       lines.push(
         `- **\`${finding.severity}\`** ${finding.title} - \`${finding.path}\` (line ${finding.line})`,
       );

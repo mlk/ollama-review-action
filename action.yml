@@ -83,6 +83,13 @@ inputs:
       One of: none, nit, minor, major, critical, blocker. Defaults to "none" (never fail).
     required: false
     default: 'none'
+  fail_on_unanchored:
+    description: |
+      Count findings that could not be anchored to a diff line (listed under
+      "Other observations" in the summary) toward fail_on. Defaults to "true";
+      set to "false" to only fail on anchored inline findings.
+    required: false
+    default: 'true'
   post_review:
     description: 'Post the review to the pull request. Set to "false" to only print the review to the job log.'
     required: false

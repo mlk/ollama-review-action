@@ -150,6 +150,82 @@ describe('renderSummaryBody', () => {
     );
   });
 
+  it('records unanchored findings in the marker when given', () => {
+    const unanchored = finding({
+      path: 'src/other.ts',
+      line: 7,
+      severity: 'critical',
+      title: 'Off diff',
+      body: 'Not in the diff.',
+    });
+    const body = renderSummaryBody('glm-5.3', 's', [], [unanchored], undefined, {
+      headSha: 'abc1234def',
+      mergeBaseSha: 'fed4321cafe',
+      unanchoredFindings: [unanchored],
+    });
+
+    assert.match(body, /:unanchored=[A-Za-z0-9_-]+ -->/);
+    assert.deepEqual(parseSummaryMarker(body), {
+      headSha: 'abc1234def',
+      mergeBaseSha: 'fed4321cafe',
+      unanchoredFindings: [
+        {
+          path: 'src/other.ts',
+          line: 7,
+          severity: 'critical',
+          title: 'Off diff',
+          body: 'Not in the diff.',
+        },
+      ],
+    });
+  });
+
+  it('deduplicates and caps unanchored findings stored in the marker', () => {
+    const critical = finding({
+      path: 'src/critical.ts',
+      line: 1,
+      severity: 'critical',
+      title: 'Critical issue',
+      body: 'x'.repeat(1000),
+    });
+    const duplicate = finding({
+      path: 'src/critical.ts',
+      line: 1,
+      severity: 'minor',
+      title: 'Critical issue',
+      body: 'duplicate title',
+    });
+    const nits = Array.from({ length: 100 }, (_, index) =>
+      finding({
+        path: `src/nit-${index}.ts`,
+        line: 1,
+        severity: 'nit',
+        title: `Nit ${index}`,
+        body: 'y'.repeat(1000),
+      }),
+    );
+
+    const body = renderSummaryBody('glm-5.3', 's', [], [duplicate, critical, ...nits], undefined, {
+      unanchoredFindings: [duplicate, critical, ...nits],
+    });
+
+    const marker = /<!-- ollama-review-action:summary[^>]*-->/.exec(body)?.[0] ?? '';
+    const payload = /:unanchored=([A-Za-z0-9_-]+)/.exec(marker)?.[1] ?? '';
+    const stored = parseSummaryMarker(body).unanchoredFindings ?? [];
+
+    assert.ok(payload.length <= 8000);
+    assert.ok(stored.length < 101);
+    assert.ok(stored.some((entry) => entry.severity === 'critical'));
+    assert.equal(
+      stored.filter((entry) => entry.path === 'src/critical.ts').length,
+      1,
+    );
+    for (const entry of stored) {
+      assert.ok(entry.body.length <= 500);
+      assert.ok(entry.title.length <= 120);
+    }
+  });
+
   it('adds an incremental note when only some files were reviewed', () => {
     const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
       headSha: 'abc1234def',
@@ -185,6 +261,16 @@ describe('parseSummaryMarker', () => {
     assert.deepEqual(parseSummaryMarker(body), {});
   });
 
+  it('ignores malformed unanchored marker fields without dropping other fields', () => {
+    const invalidPayload = Buffer.from(
+      JSON.stringify([{ path: 'src/a.ts', line: 1, severity: 'bogus', title: 't', body: 'b' }]),
+      'utf8',
+    ).toString('base64url');
+    const body = `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=mb4567:unanchored=${invalidPayload} -->\n`;
+
+    assert.deepEqual(parseSummaryMarker(body), { headSha: 'sha123', mergeBaseSha: 'mb4567' });
+  });
+
   it('returns no fields when there is no marker at all', () => {
     assert.deepEqual(parseSummaryMarker('just a comment'), {});
   });
@@ -214,6 +300,31 @@ describe('replaceSummaryMarkerMergeBase', () => {
 
     assert.equal(parseSummaryMarker(updated).mergeBaseSha, '2222222222222222222222222222222222222222');
     assert.match(updated, /summary text/);
+  });
+
+  it('preserves the unanchored field when replacing the merge base', () => {
+    const unanchored = finding({ path: 'src/other.ts', line: 7, severity: 'critical' });
+    const body = renderSummaryBody('glm-5.3', 'summary text', [], [unanchored], undefined, {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: '1111111111111111111111111111111111111111',
+      unanchoredFindings: [unanchored],
+    });
+
+    const updated = replaceSummaryMarkerMergeBase(body, '2222222222222222222222222222222222222222');
+
+    assert.deepEqual(parseSummaryMarker(updated), {
+      headSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      mergeBaseSha: '2222222222222222222222222222222222222222',
+      unanchoredFindings: [
+        {
+          path: 'src/other.ts',
+          line: 7,
+          severity: 'critical',
+          title: 'Something is wrong',
+          body: 'Here is why.',
+        },
+      ],
+    });
   });
 
   it('leaves a body without a marker unchanged', () => {

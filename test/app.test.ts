@@ -27,6 +27,7 @@ interface Recorded {
 
 interface Seed {
   issueComments?: Array<Record<string, unknown>>;
+  issueCommentsError?: Error;
   reviewComments?: Array<Record<string, unknown>>;
   compare?: { behind_by?: number; files?: Array<{ filename: string; previous_filename?: string }> } | Error;
   /** Current merge base returned for the base...head comparison. Defaults to previousMergeBase. */
@@ -71,6 +72,7 @@ function config(overrides: Partial<Config> = {}): Config {
     temperature: 0.2,
     profile: 'default',
     failOn: 'none',
+    failOnUnanchored: true,
     postReview: true,
     incremental: true,
     reviewDrafts: false,
@@ -84,7 +86,12 @@ function makeOctokit(
   contextFiles: Record<string, string> = {},
   seed: Seed = {},
 ): Octokit {
-  const listIssueComments = async () => ({ data: seed.issueComments ?? [] });
+  const listIssueComments = async () => {
+    if (seed.issueCommentsError) {
+      throw seed.issueCommentsError;
+    }
+    return { data: seed.issueComments ?? [] };
+  };
   const listReviewComments = async () => ({ data: seed.reviewComments ?? [] });
   const listFiles = async () => ({ data: files });
   const getContent = async (params: { path: string; ref?: string }) => {
@@ -310,6 +317,23 @@ describe('run', () => {
     assert.equal(recorded.summaries.length, 1);
   });
 
+  const unanchoredChat = (severity: string) => ({
+    chat: async () => ({
+      content: JSON.stringify({
+        summary: 'Found an unanchored issue.',
+        findings: [
+          {
+            path: 'src/not-in-diff.ts',
+            line: 10,
+            severity,
+            title: 'Outside the diff',
+            body: 'This finding could not be anchored.',
+          },
+        ],
+      }),
+    }),
+  });
+
   it('fails the job when a finding reaches the fail_on threshold', async () => {
     await run(
       deps(
@@ -322,6 +346,229 @@ describe('run', () => {
     assert.equal(recorded.outputs.failed, 'true');
     assert.equal(recorded.failures.length, 1);
     assert.match(recorded.failures[0] ?? '', /major severity issue/);
+    assert.match(recorded.failures[0] ?? '', /anchored finding/);
+  });
+
+  it('fails the job when an unanchored finding reaches the fail_on threshold', async () => {
+    await run(
+      deps(
+        recorded,
+        { ...unanchoredChat('critical'), loadConfig: () => config({ failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_count, 0);
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /critical severity issue/);
+    assert.match(recorded.failures[0] ?? '', /unanchored finding/);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /Other observations/);
+    assert.match(String(summary?.body), /Outside the diff/);
+  });
+
+  it('does not fail when an unanchored finding is below the fail_on threshold', async () => {
+    await run(
+      deps(
+        recorded,
+        { ...unanchoredChat('minor'), loadConfig: () => config({ failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.failures.length, 0);
+    assert.match(String(recorded.summaries[0]), /Outside the diff/);
+  });
+
+  it('ignores unanchored findings for fail_on when fail_on_unanchored is false', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          ...unanchoredChat('critical'),
+          loadConfig: () => config({ failOn: 'critical', failOnUnanchored: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.failures.length, 0);
+    assert.match(String(recorded.summaries[0]), /Outside the diff/);
+  });
+
+  it('still fails on anchored findings when fail_on_unanchored is false', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ failOn: 'major', failOnUnanchored: false }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /anchored finding/);
+  });
+
+  it('names both anchored and unanchored sources when both reach the threshold', async () => {
+    const bothChat = {
+      chat: async () => ({
+        content: JSON.stringify({
+          summary: 'Found issues.',
+          findings: [
+            {
+              path: 'src/app.ts',
+              line: 2,
+              severity: 'major',
+              title: 'Anchored issue',
+              body: 'In the diff.',
+            },
+            {
+              path: 'src/not-in-diff.ts',
+              line: 10,
+              severity: 'major',
+              title: 'Unanchored issue',
+              body: 'Not in the diff.',
+            },
+          ],
+        }),
+      }),
+    };
+
+    await run(
+      deps(recorded, { ...bothChat, loadConfig: () => config({ failOn: 'major' }) }, oneFile),
+    );
+
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.match(recorded.failures[0] ?? '', /anchored and unanchored findings/);
+  });
+
+  it('records unanchored severities in the summary marker', async () => {
+    await run(
+      deps(
+        recorded,
+        { ...unanchoredChat('critical'), loadConfig: () => config({ failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /:unanchored=[A-Za-z0-9_-]+/);
+  });
+
+  it('keeps failing on persisted unanchored findings during early returns', async () => {
+    const unanchoredPayload = Buffer.from(
+      JSON.stringify([
+        {
+          path: 'src/outside.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]),
+      'utf8',
+    ).toString('base64url');
+    const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+    const seed = {
+      issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+    };
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ failOn: 'critical' }) },
+        [],
+        {},
+        seed,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 0);
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'true',
+    });
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /unanchored finding/);
+  });
+
+  it('fails closed when persisted findings cannot be read on an early return with fail_on set', async () => {
+    const seed = { issueCommentsError: new Error('comments API failed') };
+
+    await run(
+      deps(recorded, { loadConfig: () => config({ failOn: 'critical' }) }, [], {}, seed),
+    );
+
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'true',
+    });
+    assert.equal(recorded.failures.length, 1);
+    assert.match(recorded.failures[0] ?? '', /Could not read persisted review findings/);
+  });
+
+  it('logs degraded fail gate when the previous marker cannot be read and fail_on is none', async () => {
+    const logs: string[] = [];
+    const seed = { issueCommentsError: new Error('comments API failed') };
+
+    await run(
+      deps(recorded, { info: (message) => logs.push(message) }, [], {}, seed),
+    );
+
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'false',
+    });
+    assert.ok(
+      logs.some((line) => /Persisted unanchored findings could not be read.*not counted toward fail_on/i.test(line)),
+    );
+  });
+
+  it('ignores persisted unanchored findings when fail_on_unanchored is false', async () => {
+    const unanchoredPayload = Buffer.from(
+      JSON.stringify([
+        {
+          path: 'src/outside.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]),
+      'utf8',
+    ).toString('base64url');
+    const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+    const seed = {
+      issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+    };
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ failOn: 'critical', failOnUnanchored: false }) },
+        [],
+        {},
+        seed,
+      ),
+    );
+
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'false',
+    });
+    assert.equal(recorded.failures.length, 0);
   });
 
   it('does not fail when nothing reaches the threshold', async () => {
@@ -341,7 +588,12 @@ describe('run', () => {
     await run(deps(recorded, {}, []));
 
     assert.equal(recorded.created.length, 0);
-    assert.equal(recorded.outputs.summary, undefined);
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      failed: 'false',
+    });
   });
 
   it('does nothing when every file is filtered out', async () => {
@@ -1060,6 +1312,215 @@ describe('run', () => {
       assert.match(String(summary?.body), new RegExp(`:merge-base=${currentMergeBase}`));
     });
 
+    it('fails fast when reading the previous marker fails in incremental mode', async () => {
+      const seed = {
+        issueCommentsError: new Error('comments API failed'),
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await assert.rejects(
+        run(deps(recorded, {}, twoFiles, {}, seed)),
+        /comments API failed/,
+      );
+
+      assert.equal(recorded.prompts.length, 0);
+    });
+
+    it('preserves anchored, unanchored and carried-over sources in the failure log', async () => {
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/other.ts',
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const bothSourcesChat = {
+        chat: async () => ({
+          content: JSON.stringify({
+            summary: 'Found issues.',
+            findings: [
+              {
+                path: 'src/app.ts',
+                line: 2,
+                severity: 'major',
+                title: 'Anchored issue',
+                body: 'In the diff.',
+              },
+              {
+                path: 'src/not-in-diff.ts',
+                line: 10,
+                severity: 'major',
+                title: 'Unanchored issue',
+                body: 'Not in the diff.',
+              },
+            ],
+          }),
+        }),
+      };
+
+      await run(
+        deps(recorded, {
+          ...bothSourcesChat,
+          loadConfig: () => config({ failOn: 'major' }),
+        }, twoFiles, {}, seed),
+      );
+
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.match(
+        recorded.failures[0] ?? '',
+        /anchored, unanchored and carried-over inline findings/,
+      );
+    });
+
+    it('keeps previous unanchored findings for files not re-reviewed', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'critical',
+            title: 'Old unanchored',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          { ...noFindings, loadConfig: () => config({ failOn: 'critical' }) },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.match(recorded.failures[0] ?? '', /unanchored finding/);
+      const summary = recorded.updated[0];
+      assert.match(String(summary?.body), /Old unanchored/);
+      assert.match(String(summary?.body), /:unanchored=[A-Za-z0-9_-]+/);
+    });
+
+    it('deduplicates a re-reported carried unanchored finding', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'critical',
+            title: 'Repeated issue',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const repeatedChat = {
+        chat: async () => ({
+          content: JSON.stringify({
+            summary: 'Repeated.',
+            findings: [
+              {
+                path: 'src/other.ts',
+                line: 4,
+                severity: 'minor',
+                title: 'Repeated issue',
+                body: 'Re-reported as minor.',
+              },
+            ],
+          }),
+        }),
+      };
+
+      await run(
+        deps(recorded, { ...repeatedChat, loadConfig: () => config({ failOn: 'critical' }) }, twoFiles, {}, seed),
+      );
+
+      const summary = recorded.updated[0];
+      const body = String(summary?.body);
+      const payload = /:unanchored=([A-Za-z0-9_-]+)/.exec(body)?.[1] ?? '';
+      const stored = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      assert.equal(stored.length, 1);
+      assert.equal(stored[0].severity, 'critical');
+      assert.equal(recorded.outputs.failed, 'true');
+    });
+
+    it('drops a carried-over unanchored finding when its file is re-reviewed without it', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'critical',
+            title: 'Old unanchored',
+            body: 'Was fixed.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        compare: { behind_by: 0, files: [{ filename: 'src/other.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { ...noFindings, loadConfig: () => config({ failOn: 'critical' }) }, twoFiles, {}, seed),
+      );
+
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.doesNotMatch(String(recorded.updated[0]?.body), /Old unanchored/);
+      assert.doesNotMatch(String(recorded.updated[0]?.body), /:unanchored=/);
+    });
+
+    it('counts carried inline findings with post_review false on the main path', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/other.ts',
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () => config({ failOn: 'major', postReview: false }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
+    });
+
     it('does nothing when no reviewed file changed since the last review', async () => {
       const logs: string[] = [];
       const seed = {
@@ -1172,6 +1633,7 @@ describe('run', () => {
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /blocker/);
+      assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
     });
 
     it('fails the gate when nothing was re-reviewed but a blocking finding still stands', async () => {

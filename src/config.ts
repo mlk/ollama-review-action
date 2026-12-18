@@ -22,6 +22,7 @@ export interface Config {
   temperature: number;
   profile: ReviewProfile;
   failOn: Severity | 'none';
+  failOnUnanchored: boolean;
   postReview: boolean;
   incremental: boolean;
   reviewDrafts: boolean;
@@ -179,6 +180,7 @@ export function loadConfig(): Config {
     temperature,
     profile: profileRaw,
     failOn: failOnRaw as Severity | 'none',
+    failOnUnanchored: getBoolInput('fail_on_unanchored', true),
     postReview: getBoolInput('post_review', true),
     incremental: getBoolInput('incremental', true),
     reviewDrafts: getBoolInput('review_drafts', false),

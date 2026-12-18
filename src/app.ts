@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseReview } from './parse';
 import { buildUserPrompt, systemPromptFor } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase } from './render';
 import { selectFiles } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, TokenUsage } from './types';
 
@@ -62,28 +62,78 @@ function addChangedPaths(
   }
 }
 
-function worstSeverity(severities: Severity[]): Severity | undefined {
+type FailSource = 'anchored' | 'unanchored' | 'carried';
+
+interface FailCandidate {
+  severity: Severity;
+  source: FailSource;
+}
+
+function failCandidates(severities: Severity[], source: FailSource): FailCandidate[] {
+  return severities.map((severity) => ({ severity, source }));
+}
+
+function worstCandidate(
+  candidates: FailCandidate[],
+): { severity: Severity; sources: FailSource[] } | undefined {
   let worst: Severity | undefined;
-  for (const severity of severities) {
-    if (!worst || SEVERITIES.indexOf(severity) > SEVERITIES.indexOf(worst)) {
-      worst = severity;
+  const sources = new Set<FailSource>();
+  for (const candidate of candidates) {
+    if (!worst || SEVERITIES.indexOf(candidate.severity) > SEVERITIES.indexOf(worst)) {
+      worst = candidate.severity;
+      sources.clear();
+      sources.add(candidate.source);
+    } else if (candidate.severity === worst) {
+      sources.add(candidate.source);
     }
   }
-  return worst;
+  return worst ? { severity: worst, sources: [...sources] } : undefined;
+}
+
+function describeFailSources(sources: FailSource[]): string {
+  if (sources.length === 1) {
+    switch (sources[0]) {
+      case 'anchored':
+        return 'an anchored finding';
+      case 'unanchored':
+        return 'an unanchored finding';
+      case 'carried':
+        return 'a carried-over inline finding';
+    }
+  }
+  const labels: Record<FailSource, string> = {
+    anchored: 'anchored',
+    unanchored: 'unanchored',
+    carried: 'carried-over inline',
+  };
+  const sourceLabels = sources.map((source) => labels[source]);
+  return `${sourceLabels.slice(0, -1).join(', ')} and ${
+    sourceLabels[sourceLabels.length - 1]
+  } findings`;
 }
 
 export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
 
-  const applyFailGate = (severities: Severity[]): void => {
-    const worst = worstSeverity(severities);
+  const applyFailGate = (candidates: FailCandidate[]): void => {
+    const worst = worstCandidate(candidates);
     const failed =
-      worst !== undefined && config.failOn !== 'none' && meetsThreshold(worst, config.failOn);
+      worst !== undefined && config.failOn !== 'none' && meetsThreshold(worst.severity, config.failOn);
     deps.setOutput('failed', failed ? 'true' : 'false');
     if (failed && worst) {
-      deps.setFailed(`The review found a ${worst} severity issue (fail_on=${config.failOn}).`);
+      deps.setFailed(
+        `The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(
+          worst.sources,
+        )}.`,
+      );
     }
+  };
+
+  const setNeutralOutputs = (): void => {
+    deps.setOutput('summary', '');
+    deps.setOutput('findings_count', 0);
+    deps.setOutput('comment_id', '');
   };
 
   const pullRequest = await getPullRequestContext(octokit);
@@ -102,17 +152,62 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
 
+  let previous: Awaited<ReturnType<typeof fetchPreviousReviewMarker>>;
+  let previousLoaded = false;
+  let previousError: Error | undefined;
+  const loadPrevious = async (): Promise<void> => {
+    if (previousLoaded) {
+      return;
+    }
+    previousLoaded = true;
+    try {
+      previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
+    } catch (error) {
+      previousError = error as Error;
+    }
+  };
+
+  const applyCarriedGate = async (): Promise<void> => {
+    await loadPrevious();
+    if (previousError && config.failOn !== 'none') {
+      deps.setOutput('failed', 'true');
+      deps.setFailed(
+        `Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`,
+      );
+      return;
+    }
+    if (previousError) {
+      deps.info(
+        `Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`,
+      );
+    }
+    const carried = failCandidates(
+      await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+      'carried',
+    );
+    const unanchoredCandidates =
+      config.failOnUnanchored && previous?.unanchoredFindings
+        ? failCandidates(
+            previous.unanchoredFindings.map((finding) => finding.severity),
+            'unanchored',
+          )
+        : [];
+    applyFailGate([...carried, ...unanchoredCandidates]);
+  };
+
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {
     deps.info('No changed files to review.');
-    applyFailGate(await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE));
+    setNeutralOutputs();
+    await applyCarriedGate();
     return;
   }
 
   const selected = selectFiles(files, config.excludePaths, config.maxFiles);
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
-    applyFailGate(await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE));
+    setNeutralOutputs();
+    await applyCarriedGate();
     return;
   }
 
@@ -133,7 +228,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   }
 
   if (config.incremental) {
-    const previous = await fetchPreviousReviewMarker(octokit, pullRequest.number, MARKER_SUMMARY);
+    await loadPrevious();
+    if (previousError) {
+      throw previousError;
+    }
     if (!previous) {
       deps.info('No previous review found for this pull request - doing a full review.');
     } else if (!previous.headSha || !previous.mergeBaseSha) {
@@ -157,9 +255,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         deps.info(
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
-        applyFailGate(
-          await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-        );
+        setNeutralOutputs();
+        await applyCarriedGate();
         return;
       }
 
@@ -234,9 +331,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           deps.info(
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
-          applyFailGate(
-            await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
-          );
+          setNeutralOutputs();
+          await applyCarriedGate();
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
               octokit,
@@ -336,17 +432,42 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     summaries.join('\n\n') || 'The model did not return a summary for this pull request.';
   const { anchored, unanchored } = anchorFindings(findings, reviewed);
 
-  deps.info(`${anchored.length} anchored finding(s), ${unanchored.length} unanchored.`);
+  // Paths whose previous inline comments are replaced with this run's findings:
+  // exactly the files that were re-reviewed (plus their old names on renames).
+  const reReviewedPaths = incrementalSince
+    ? new Set(
+        reviewed.flatMap((diff) =>
+          diff.previousPath ? [diff.path, diff.previousPath] : [diff.path],
+        ),
+      )
+    : undefined;
+  const carriedUnanchored =
+    reReviewedPaths && previous?.unanchoredFindings
+      ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+      : [];
+  const preparedUnanchored = prepareUnanchoredFindings([
+    ...carriedUnanchored,
+    ...unanchored,
+  ]);
+  if (preparedUnanchored.dropped > 0) {
+    deps.info(
+      `${preparedUnanchored.dropped} unanchored finding(s) exceeded the summary-marker budget and were not persisted for later runs.`,
+    );
+  }
+  const allUnanchored = preparedUnanchored.findings;
+
+  deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 
   const body = renderSummaryBody(
     config.model,
     summary,
     anchored,
-    unanchored,
+    allUnanchored,
     sawUsage ? totalUsage : undefined,
     {
       headSha: pullRequest.headSha || undefined,
       mergeBaseSha: currentMergeBase,
+      unanchoredFindings: allUnanchored,
       ...(incrementalSince
         ? { incremental: { since: incrementalSince, files: reviewed.length } }
         : {}),
@@ -383,15 +504,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       await upsertSummaryComment(octokit, pullRequest.number, body, MARKER_SUMMARY),
     );
 
-    // Paths whose previous inline comments are replaced with this run's findings:
-    // exactly the files that were re-reviewed (plus their old names on renames).
-    const reReviewedPaths = incrementalSince
-      ? new Set(
-          reviewed.flatMap((diff) =>
-            diff.previousPath ? [diff.path, diff.previousPath] : [diff.path],
-          ),
-        )
-      : undefined;
     const result = await replaceInlineComments(
       octokit,
       pullRequest.number,
@@ -421,5 +533,17 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.setOutput('findings_count', anchored.length);
   deps.setOutput('comment_id', summaryCommentId);
 
-  applyFailGate([...anchored.map((finding) => finding.severity), ...carriedSeverities]);
+  applyFailGate([
+    ...failCandidates(
+      anchored.map((finding) => finding.severity),
+      'anchored',
+    ),
+    ...(config.failOnUnanchored
+      ? failCandidates(
+          allUnanchored.map((finding) => finding.severity),
+          'unanchored',
+        )
+      : []),
+    ...failCandidates(carriedSeverities, 'carried'),
+  ]);
 }

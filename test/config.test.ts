@@ -18,6 +18,7 @@ const ENV_KEYS = [
   'INPUT_PROFILE',
   'INPUT_TEMPERATURE',
   'INPUT_FAIL_ON',
+  'INPUT_FAIL_ON_UNANCHORED',
   'INPUT_POST_REVIEW',
   'INPUT_INCREMENTAL',
   'INPUT_REVIEW_DRAFTS',
@@ -111,6 +112,7 @@ describe('loadConfig', () => {
     assert.equal(config.maxFiles, 50);
     assert.equal(config.temperature, 0.2);
     assert.equal(config.failOn, 'none');
+    assert.equal(config.failOnUnanchored, true);
     assert.equal(config.postReview, true);
     assert.equal(config.reviewDrafts, false);
     assert.deepEqual(config.excludePaths, []);
@@ -200,6 +202,17 @@ describe('loadConfig', () => {
     baseEnv();
     process.env.INPUT_FAIL_ON = 'catastrophic';
     assert.throws(() => loadConfig(), /must be one of none, nit, minor, major, critical, blocker/);
+  });
+
+  it('counts unanchored findings toward fail_on by default', () => {
+    baseEnv();
+    assert.equal(loadConfig().failOnUnanchored, true);
+  });
+
+  it('can disable failing on unanchored findings', () => {
+    baseEnv();
+    process.env.INPUT_FAIL_ON_UNANCHORED = 'false';
+    assert.equal(loadConfig().failOnUnanchored, false);
   });
 
   it('splits and trims exclude_paths', () => {
