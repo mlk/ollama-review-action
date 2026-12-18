@@ -139,9 +139,12 @@ before pushing:
 - **Keep rationale single-sourced and timeless.** State nuanced rationale once (usually the
   README input table) and cross-reference it from other rows, `action.yml`, and workflow
   comments. Avoid time-bound claims such as "the pinned SHA predates X" that will become
-  false after the next pins PR; state the lasting reason instead. When documenting a guard or
-  workaround, include every condition needed to change it and the tradeoff (for example,
-  model spend versus starting a runner, especially under `pull_request_target`).
+  false after the next pins PR; state the lasting reason instead. The one exception is the
+  pinned-release behavioral caveats described under the early-return bullet above (for
+  example the Outputs-table note about unset outputs): those are time-bound by design and are
+  removed by the pins PR, per step 2. When documenting a guard or workaround, include every
+  condition needed to change it and the tradeoff (for example, model spend versus starting a
+  runner, especially under `pull_request_target`).
 - **Do not leave dead exports or dead result fields.** Exports and fields must have a
   production caller or a purpose beyond tests. `npm run check:dead-exports` fails on exports
   referenced only from tests. Extract repeated fallback/error-handling scaffolding into a
