@@ -452,7 +452,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             },
             [
               { role: 'system', content: VERIFY_SYSTEM_PROMPT },
-              { role: 'user', content: buildVerifyPrompt(diffText, chunkFindings, contextFiles) },
+              {
+                role: 'user',
+                content: buildVerifyPrompt(diffText, chunkFindings, contextFiles, config.extraPrompt),
+              },
             ],
           );
           if (verifyResponse.usage) {

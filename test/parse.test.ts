@@ -149,8 +149,17 @@ describe('parseKeptIndices', () => {
     assert.deepEqual(kept, [1, 2]);
   });
 
-  it('accepts a bare array of kept indices', () => {
+  it('accepts a bare array of kept indices and an explicit empty kept list', () => {
     assert.deepEqual(parseKeptIndices('[1]', 3), [1]);
+    assert.deepEqual(parseKeptIndices('{"kept": []}', 3), []);
+  });
+
+  it('throws when entries exist but none are valid indices', () => {
+    assert.throws(() => parseKeptIndices('{"kept": [0, 9, "x"]}', 3), /none were valid indices/);
+    assert.throws(
+      () => parseKeptIndices('{"kept": [{"path": "src/app.ts"}]}', 3),
+      /none were valid indices/,
+    );
   });
 
   it('throws when the response has no kept array', () => {

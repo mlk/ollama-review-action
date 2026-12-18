@@ -134,13 +134,16 @@ describe('buildVerifyPrompt', () => {
       '### src/app.ts\n 2 | +x',
       [{ path: 'src/app.ts', line: 2, severity: 'major', title: 'Issue', body: 'Body' }],
       [{ path: 'AGENTS.md', content: 'House rule.' }],
+      'Flag style issues.',
     );
 
     assert.match(prompt, /House rule\./);
+    assert.match(prompt, /Flag style issues\./);
     assert.match(prompt, /### src\/app\.ts/);
     assert.match(prompt, /1\. \{"path":"src\/app\.ts"/);
     assert.match(prompt, /"kept": \[1, 3\]/);
     assert.match(prompt, /Drop any finding you cannot point at in the diff or the provided project context/);
     assert.match(VERIFY_SYSTEM_PROMPT, /diff or the provided project context shows concrete evidence/);
+    assert.match(VERIFY_SYSTEM_PROMPT, /numbers of the findings to keep only/);
   });
 });

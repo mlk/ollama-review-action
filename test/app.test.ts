@@ -346,7 +346,10 @@ describe('run', () => {
     await run(
       deps(
         recorded,
-        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        {
+          chat: fake.chat,
+          loadConfig: () => config({ verify: true, extraPrompt: 'Focus on widgets.' }),
+        },
         oneFile,
         { 'AGENTS.md': 'House rule.' },
       ),
@@ -361,6 +364,7 @@ describe('run', () => {
     assert.match(verifyPrompt, /Drop any finding you cannot point at in the diff/);
     assert.match(verifyPrompt, /Proposed findings:\n1\. /);
     assert.match(verifyPrompt, /House rule\./);
+    assert.match(verifyPrompt, /Focus on widgets\./);
     const inline = recorded.created.filter((call) => 'path' in call);
     assert.equal(inline.length, 1);
     assert.match(String(inline[0]?.body), /Real issue/);
@@ -389,6 +393,42 @@ describe('run', () => {
     assert.equal(inline.length, 1);
     assert.match(String(inline[0]?.body), /Real issue/);
     assert.equal(recorded.outputs.findings_count, 1);
+  });
+
+  it('keeps original findings and warns when verify returns only invalid indices', async () => {
+    const fake = verifyChat({
+      reviewFindings: [keepFinding],
+      kept: [0, 99],
+    });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.warnings.length, 1);
+    assert.match(recorded.warnings[0] ?? '', /Could not verify findings.*valid indices/i);
+    assert.equal(recorded.outputs.findings_count, 1);
+  });
+
+  it('drops all findings when verify explicitly returns an empty kept list', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [] });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_count, 0);
+    assert.equal(recorded.created.filter((call) => 'path' in call).length, 0);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /0 findings\./);
   });
 
   it('keeps original findings and warns when verify returns an unparseable response', async () => {

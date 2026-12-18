@@ -207,5 +207,8 @@ export function parseKeptIndices(text: string, totalFindings: number): number[] 
       kept.add(index);
     }
   }
+  if (raw.length > 0 && kept.size === 0) {
+    throw new Error('The verify response listed kept findings but none were valid indices.');
+  }
   return [...kept].sort((left, right) => left - right);
 }
