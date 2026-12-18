@@ -671,16 +671,19 @@ describe('getPullRequestContext', () => {
     const octokit = {
       rest: {
         pulls: {
-          get: async () => ({
-            data: {
-              head: { sha: 'sha', ref: 'feature' },
-              base: { ref: 'main', sha: 'base-sha' },
-              title: 'Draft PR',
-              body: '',
-              user: { login: 'michael' },
-              draft: true,
-            },
-          }),
+          get: async (params: { owner: string; repo: string; pull_number: number }) => {
+            assert.deepEqual(params, { owner: 'owner', repo: 'repo', pull_number: 7 });
+            return {
+              data: {
+                head: { sha: 'sha', ref: 'feature' },
+                base: { ref: 'main', sha: 'base-sha' },
+                title: 'Draft PR',
+                body: '',
+                user: { login: 'michael' },
+                draft: true,
+              },
+            };
+          },
         },
       },
     } as unknown as ReturnType<typeof github.getOctokit>;
