@@ -109,6 +109,13 @@ inputs:
       works; see the README `review_drafts` documentation for how the two interact.
     required: false
     default: 'false'
+  verify:
+    description: |
+      Run a second self-critique pass at temperature 0 that drops any finding the
+      diff does not support. Defaults to "false". If verification fails, the
+      original findings are kept and a warning is logged.
+    required: false
+    default: 'false'
 
 outputs:
   summary:

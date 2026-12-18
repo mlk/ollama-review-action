@@ -132,17 +132,7 @@ function asString(value: unknown): string {
  * Parses the model response into a summary and a list of findings, dropping
  * anything that is structurally invalid.
  */
-export function parseReview(text: string): ParsedReview {
-  const payload = extractJsonObject(text);
-
-  if (typeof payload !== 'object' || payload === null) {
-    throw new Error('The model response was not a JSON object.');
-  }
-
-  const record = payload as Record<string, unknown>;
-  const summary = asString(record.summary) || 'No summary was provided.';
-  const rawFindings = Array.isArray(record.findings) ? record.findings : [];
-
+function parseFindings(rawFindings: unknown[]): Finding[] {
   const findings: Finding[] = [];
 
   for (const entry of rawFindings) {
@@ -181,5 +171,36 @@ export function parseReview(text: string): ParsedReview {
     findings.push(finding);
   }
 
-  return { summary, findings };
+  return findings;
+}
+
+export function parseReview(text: string): ParsedReview {
+  const payload = extractJsonObject(text);
+
+  if (typeof payload !== 'object' || payload === null) {
+    throw new Error('The model response was not a JSON object.');
+  }
+
+  const record = payload as Record<string, unknown>;
+  const summary = asString(record.summary) || 'No summary was provided.';
+  const rawFindings = Array.isArray(record.findings) ? record.findings : [];
+
+  return { summary, findings: parseFindings(rawFindings) };
+}
+
+/** Parses the verify pass response, which contains only the kept findings. */
+export function parseVerifiedFindings(text: string): Finding[] {
+  const payload = extractJsonObject(text);
+
+  if (Array.isArray(payload)) {
+    return parseFindings(payload);
+  }
+  if (typeof payload !== 'object' || payload === null) {
+    throw new Error('The verify response was not a JSON object or array.');
+  }
+  const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.findings)) {
+    throw new Error('The verify response did not include a findings array.');
+  }
+  return parseFindings(record.findings);
 }

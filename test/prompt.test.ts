@@ -3,7 +3,9 @@ import { describe, it } from 'node:test';
 
 import {
   buildUserPrompt,
+  buildVerifyPrompt,
   OUTPUT_SCHEMA,
+  VERIFY_SYSTEM_PROMPT,
   REVIEW_PROFILES,
   systemPromptFor,
 } from '../src/prompt';
@@ -123,5 +125,18 @@ describe('buildUserPrompt', () => {
     const prompt = buildUserPrompt(context, '', '', 1);
     assert.ok(prompt.includes(OUTPUT_SCHEMA));
     assert.match(prompt, /"findings": \[\]/);
+  });
+});
+
+describe('buildVerifyPrompt', () => {
+  it('includes the diff and proposed findings with drop instruction', () => {
+    const prompt = buildVerifyPrompt('### src/app.ts\n 2 | +x', [
+      { path: 'src/app.ts', line: 2, severity: 'major', title: 'Issue', body: 'Body' },
+    ]);
+
+    assert.match(prompt, /### src\/app\.ts/);
+    assert.match(prompt, /"title": "Issue"/);
+    assert.match(prompt, /Drop any finding you cannot point at in the diff/);
+    assert.match(VERIFY_SYSTEM_PROMPT, /Keep a finding only if the diff shows concrete evidence/);
   });
 });

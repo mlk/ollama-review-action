@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { extractJsonObject, parseReview } from '../src/parse';
+import { extractJsonObject, parseReview, parseVerifiedFindings } from '../src/parse';
 import { meetsThreshold } from '../src/types';
 
 describe('extractJsonObject', () => {
@@ -139,5 +139,38 @@ describe('meetsThreshold', () => {
     assert.equal(meetsThreshold('minor', 'major'), false);
     assert.equal(meetsThreshold('major', 'major'), true);
     assert.equal(meetsThreshold('nit', 'nit'), true);
+  });
+});
+
+describe('parseVerifiedFindings', () => {
+  it('parses an object with a findings array', () => {
+    const findings = parseVerifiedFindings(
+      JSON.stringify({
+        findings: [
+          {
+            path: 'src/app.ts',
+            line: 2,
+            severity: 'major',
+            title: 'Kept',
+            body: 'Supported.',
+          },
+        ],
+      }),
+    );
+
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0]?.title, 'Kept');
+  });
+
+  it('accepts a bare array of kept findings', () => {
+    const findings = parseVerifiedFindings(
+      JSON.stringify([{ path: 'src/app.ts', line: 2, severity: 'minor', title: 'Kept', body: 'ok' }]),
+    );
+
+    assert.equal(findings.length, 1);
+  });
+
+  it('throws when the response has no findings array', () => {
+    assert.throws(() => parseVerifiedFindings('{"kept": []}'), /findings array/);
   });
 });

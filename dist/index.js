@@ -36243,7 +36243,37 @@ async function run(deps = exports.defaultDeps) {
         try {
             const review = (0, parse_1.parseReview)(response.content);
             summaries.push(review.summary);
-            findings.push(...review.findings);
+            let chunkFindings = review.findings;
+            if (config.verify && chunkFindings.length > 0) {
+                const beforeVerify = chunkFindings.length;
+                try {
+                    const verifyResponse = await deps.chat({
+                        host: config.host,
+                        apiKey: config.apiKey,
+                        model: config.model,
+                        temperature: 0,
+                        ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+                    }, [
+                        { role: 'system', content: prompt_1.VERIFY_SYSTEM_PROMPT },
+                        { role: 'user', content: (0, prompt_1.buildVerifyPrompt)(diffText, chunkFindings) },
+                    ]);
+                    if (verifyResponse.usage) {
+                        totalUsage.promptTokens += verifyResponse.usage.promptTokens;
+                        totalUsage.completionTokens += verifyResponse.usage.completionTokens;
+                        totalUsage.totalTokens += verifyResponse.usage.totalTokens;
+                        sawUsage = true;
+                    }
+                    const verified = (0, parse_1.parseVerifiedFindings)(verifyResponse.content);
+                    chunkFindings = chunkFindings.filter((candidate) => verified.some((kept) => kept.path === candidate.path &&
+                        kept.line === candidate.line &&
+                        kept.title === candidate.title));
+                    deps.info(`Verify pass kept ${chunkFindings.length} of ${beforeVerify} finding(s) for chunk ${index + 1}.`);
+                }
+                catch (error) {
+                    deps.warning(`Could not verify findings for chunk ${index + 1}: ${error.message}; keeping the original findings.`);
+                }
+            }
+            findings.push(...chunkFindings);
         }
         catch (error) {
             deps.warning(`Could not parse the model response for chunk ${index + 1}: ${error.message}`);
@@ -36472,6 +36502,7 @@ function loadConfig() {
         postReview: getBoolInput('post_review', true),
         incremental: getBoolInput('incremental', true),
         reviewDrafts: getBoolInput('review_drafts', false),
+        verify: getBoolInput('verify', false),
     };
 }
 
@@ -37245,6 +37276,7 @@ async function chatCompletion(options, messages, useJsonMode = true) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.extractJsonObject = extractJsonObject;
 exports.parseReview = parseReview;
+exports.parseVerifiedFindings = parseVerifiedFindings;
 const types_1 = __nccwpck_require__(6141);
 /**
  * Slices the first balanced JSON object out of `text`, ignoring braces that
@@ -37359,14 +37391,7 @@ function asString(value) {
  * Parses the model response into a summary and a list of findings, dropping
  * anything that is structurally invalid.
  */
-function parseReview(text) {
-    const payload = extractJsonObject(text);
-    if (typeof payload !== 'object' || payload === null) {
-        throw new Error('The model response was not a JSON object.');
-    }
-    const record = payload;
-    const summary = asString(record.summary) || 'No summary was provided.';
-    const rawFindings = Array.isArray(record.findings) ? record.findings : [];
+function parseFindings(rawFindings) {
     const findings = [];
     for (const entry of rawFindings) {
         if (typeof entry !== 'object' || entry === null) {
@@ -37397,7 +37422,32 @@ function parseReview(text) {
         }
         findings.push(finding);
     }
-    return { summary, findings };
+    return findings;
+}
+function parseReview(text) {
+    const payload = extractJsonObject(text);
+    if (typeof payload !== 'object' || payload === null) {
+        throw new Error('The model response was not a JSON object.');
+    }
+    const record = payload;
+    const summary = asString(record.summary) || 'No summary was provided.';
+    const rawFindings = Array.isArray(record.findings) ? record.findings : [];
+    return { summary, findings: parseFindings(rawFindings) };
+}
+/** Parses the verify pass response, which contains only the kept findings. */
+function parseVerifiedFindings(text) {
+    const payload = extractJsonObject(text);
+    if (Array.isArray(payload)) {
+        return parseFindings(payload);
+    }
+    if (typeof payload !== 'object' || payload === null) {
+        throw new Error('The verify response was not a JSON object or array.');
+    }
+    const record = payload;
+    if (!Array.isArray(record.findings)) {
+        throw new Error('The verify response did not include a findings array.');
+    }
+    return parseFindings(record.findings);
 }
 
 
@@ -37409,10 +37459,11 @@ function parseReview(text) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.OUTPUT_SCHEMA = exports.REVIEW_PROFILES = void 0;
+exports.OUTPUT_SCHEMA = exports.VERIFY_SYSTEM_PROMPT = exports.REVIEW_PROFILES = void 0;
 exports.isReviewProfile = isReviewProfile;
 exports.systemPromptFor = systemPromptFor;
 exports.buildUserPrompt = buildUserPrompt;
+exports.buildVerifyPrompt = buildVerifyPrompt;
 exports.REVIEW_PROFILES = ['default', 'security', 'performance', 'maintainability'];
 function isReviewProfile(value) {
     return exports.REVIEW_PROFILES.includes(value);
@@ -37472,6 +37523,11 @@ Respond with JSON only. No prose outside the JSON object.`;
 function systemPromptFor(profile) {
     return `${INTRO}\n\n${FOCUS[profile]}\n\n${RULES}`;
 }
+exports.VERIFY_SYSTEM_PROMPT = `You are a skeptical senior software engineer verifying proposed pull request review findings.
+
+You will receive the annotated diff and a list of proposed findings. Keep a finding only if the diff shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Preserve the fields of every kept finding exactly as provided.
+
+Respond with JSON only. No prose outside the JSON object.`;
 exports.OUTPUT_SCHEMA = `{
   "summary": "2-4 sentences assessing the change overall: what it does, whether it looks correct, and the single most important thing to fix.",
   "findings": [
@@ -37520,6 +37576,25 @@ function buildUserPrompt(context, diffText, extraPrompt, fileCount, contextFiles
         'If there are no problems, return {"summary": "...", "findings": []}.',
     ].join('\n'));
     return sections.join('\n\n---\n\n');
+}
+function buildVerifyPrompt(diffText, findings) {
+    return [
+        [
+            'The diff below is annotated with line numbers of the new revision of each file.',
+            'A line number appears in the left column for every line that exists in the new file.',
+            'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
+            '',
+            diffText,
+        ].join('\n'),
+        `Proposed findings:\n${JSON.stringify({ findings }, null, 2)}`,
+        [
+            'Check each proposed finding against the diff above.',
+            'Drop any finding you cannot point at in the diff.',
+            'Return JSON only in this shape, containing only the kept findings:',
+            '{"findings": [ ...findings unchanged... ]}',
+            'If none should be kept, return {"findings": []}.',
+        ].join('\n'),
+    ].join('\n\n---\n\n');
 }
 
 

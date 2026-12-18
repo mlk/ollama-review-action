@@ -26,6 +26,7 @@ export interface Config {
   postReview: boolean;
   incremental: boolean;
   reviewDrafts: boolean;
+  verify: boolean;
 }
 
 function getIntInput(name: string, fallback: number): number {
@@ -184,5 +185,6 @@ export function loadConfig(): Config {
     postReview: getBoolInput('post_review', true),
     incremental: getBoolInput('incremental', true),
     reviewDrafts: getBoolInput('review_drafts', false),
+    verify: getBoolInput('verify', false),
   };
 }

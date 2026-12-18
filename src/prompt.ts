@@ -1,4 +1,4 @@
-import { PullRequestContext, RepoContextFile } from './types';
+import { Finding, PullRequestContext, RepoContextFile } from './types';
 
 export const REVIEW_PROFILES = ['default', 'security', 'performance', 'maintainability'] as const;
 export type ReviewProfile = (typeof REVIEW_PROFILES)[number];
@@ -70,6 +70,12 @@ export function systemPromptFor(profile: ReviewProfile): string {
   return `${INTRO}\n\n${FOCUS[profile]}\n\n${RULES}`;
 }
 
+export const VERIFY_SYSTEM_PROMPT = `You are a skeptical senior software engineer verifying proposed pull request review findings.
+
+You will receive the annotated diff and a list of proposed findings. Keep a finding only if the diff shows concrete evidence for it at the cited path and line. Drop anything speculative, unsupported by the diff, purely stylistic, or duplicated. Preserve the fields of every kept finding exactly as provided.
+
+Respond with JSON only. No prose outside the JSON object.`;
+
 export const OUTPUT_SCHEMA = `{
   "summary": "2-4 sentences assessing the change overall: what it does, whether it looks correct, and the single most important thing to fix.",
   "findings": [
@@ -140,4 +146,24 @@ export function buildUserPrompt(
   );
 
   return sections.join('\n\n---\n\n');
+}
+
+export function buildVerifyPrompt(diffText: string, findings: Finding[]): string {
+  return [
+    [
+      'The diff below is annotated with line numbers of the new revision of each file.',
+      'A line number appears in the left column for every line that exists in the new file.',
+      'Lines prefixed with "-" were deleted and have no line number; you cannot comment on them.',
+      '',
+      diffText,
+    ].join('\n'),
+    `Proposed findings:\n${JSON.stringify({ findings }, null, 2)}`,
+    [
+      'Check each proposed finding against the diff above.',
+      'Drop any finding you cannot point at in the diff.',
+      'Return JSON only in this shape, containing only the kept findings:',
+      '{"findings": [ ...findings unchanged... ]}',
+      'If none should be kept, return {"findings": []}.',
+    ].join('\n'),
+  ].join('\n\n---\n\n');
 }
