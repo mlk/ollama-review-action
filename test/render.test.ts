@@ -253,6 +253,16 @@ describe('renderSummaryBody', () => {
     assert.match(body, /1,500 tokens \(1,000 in \/ 500 out\)/);
   });
 
+  it('lists budget-skipped files under Not reviewed (budget)', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      budgetSkippedFiles: ['file-1.ts', 'file-2.ts'],
+    });
+
+    assert.match(body, /### Not reviewed \(budget\)/);
+    assert.match(body, /`file-1\.ts` - max_total_tokens budget reached/);
+    assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
+  });
+
   it('omits the Not reviewed section when nothing was skipped', () => {
     const body = renderSummaryBody('glm-5.3', 's', [finding()], [], undefined, {
       skippedFiles: [],

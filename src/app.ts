@@ -134,6 +134,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.setOutput('summary', '');
     deps.setOutput('findings_count', 0);
     deps.setOutput('comment_id', '');
+    deps.setOutput('budget_exhausted', 'false');
   };
 
   const pullRequest = await getPullRequestContext(octokit);
@@ -146,6 +147,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
     deps.setOutput('findings_count', 0);
     deps.setOutput('comment_id', '');
+    deps.setOutput('budget_exhausted', 'false');
     applyFailGate([]);
     return;
   }
@@ -380,22 +382,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const systemPrompt = systemPromptFor(config.profile);
 
   const { chunks } = chunkDiffs(reviewed, config.maxDiffChars);
-  for (const path of oversizedDiffPaths(selected, config.maxDiffChars)) {
+  const oversizedSelectedPaths = oversizedDiffPaths(selected, config.maxDiffChars);
+  for (const path of oversizedSelectedPaths) {
     deps.info(`${path} exceeds max_diff_chars; only part of it fit the review budget.`);
-    skippedFiles.push({ path, reason: 'budget exhausted' });
-  }
-  const skipPriority: Record<SkipReason, number> = {
-    'budget exhausted': 0,
-    'over max_files': 1,
-    'missing patch': 2,
-    'zero reviewable lines': 3,
-    'deleted file': 4,
-    'excluded by pattern': 5,
-  };
-  skippedFiles.sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
-  const unlisted = unlistedSkippedCount(skippedFiles);
-  if (unlisted > 0) {
-    deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
   }
   deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
 
@@ -403,8 +392,41 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const findings: Finding[] = [];
   const totalUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   let sawUsage = false;
+  let budgetTokens = 0;
+  let budgetExhausted = false;
+  let processedFileCount = 0;
+  const processedPaths = new Set<string>();
+  const budgetSkippedFiles: string[] = [];
+  const recordUsage = (response: ChatResult, promptText: string): void => {
+    if (response.usage) {
+      totalUsage.promptTokens += response.usage.promptTokens;
+      totalUsage.completionTokens += response.usage.completionTokens;
+      totalUsage.totalTokens += response.usage.totalTokens;
+      sawUsage = true;
+      budgetTokens += response.usage.totalTokens;
+    } else {
+      budgetTokens += Math.ceil((promptText.length + response.content.length) / 4);
+    }
+  };
 
   for (const [index, chunk] of chunks.entries()) {
+    if (config.maxTotalTokens !== undefined && budgetTokens >= config.maxTotalTokens) {
+      const remainingChunks = chunks.slice(index);
+      const remainingPaths = remainingChunks.flat().map((diff) => diff.path);
+      budgetSkippedFiles.push(...remainingPaths);
+      budgetExhausted = true;
+      deps.warning(
+        `Token budget exhausted (max_total_tokens=${config.maxTotalTokens}); skipping ${remainingChunks.length} remaining chunk(s) (${remainingPaths.length} file(s)): ${remainingPaths.join(', ')}.`,
+      );
+      break;
+    }
+    processedFileCount += chunk.length;
+    for (const diff of chunk) {
+      processedPaths.add(diff.path);
+      if (diff.previousPath) {
+        processedPaths.add(diff.previousPath);
+      }
+    }
     const diffText = truncate(renderDiff(chunk), config.maxDiffChars);
     const userPrompt = buildUserPrompt(
       pullRequest,
@@ -428,12 +450,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       ],
     );
 
-    if (response.usage) {
-      totalUsage.promptTokens += response.usage.promptTokens;
-      totalUsage.completionTokens += response.usage.completionTokens;
-      totalUsage.totalTokens += response.usage.totalTokens;
-      sawUsage = true;
-    }
+    recordUsage(response, `${systemPrompt}\n${userPrompt}`);
 
     try {
       const review = parseReview(response.content);
@@ -442,6 +459,12 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       if (config.verify && chunkFindings.length > 0) {
         const beforeVerify = chunkFindings.length;
         try {
+          const verifyPrompt = buildVerifyPrompt(
+            diffText,
+            chunkFindings,
+            contextFiles,
+            config.extraPrompt,
+          );
           const verifyResponse = await deps.chat(
             {
               host: config.host,
@@ -452,18 +475,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             },
             [
               { role: 'system', content: VERIFY_SYSTEM_PROMPT },
-              {
-                role: 'user',
-                content: buildVerifyPrompt(diffText, chunkFindings, contextFiles, config.extraPrompt),
-              },
+              { role: 'user', content: verifyPrompt },
             ],
           );
-          if (verifyResponse.usage) {
-            totalUsage.promptTokens += verifyResponse.usage.promptTokens;
-            totalUsage.completionTokens += verifyResponse.usage.completionTokens;
-            totalUsage.totalTokens += verifyResponse.usage.totalTokens;
-            sawUsage = true;
-          }
+          recordUsage(verifyResponse, `${VERIFY_SYSTEM_PROMPT}\n${verifyPrompt}`);
           const kept = new Set(
             parseKeptIndices(verifyResponse.content, chunkFindings.length),
           );
@@ -486,19 +501,38 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   }
 
+  if (budgetExhausted) {
+    deps.info(
+      'The token budget skipped remaining chunks; the next run will fall back to a full review.',
+    );
+  }
+  const budgetSkippedSet = new Set(budgetSkippedFiles);
+  const skipPriority: Record<SkipReason, number> = {
+    'budget exhausted': 0,
+    'over max_files': 1,
+    'missing patch': 2,
+    'zero reviewable lines': 3,
+    'deleted file': 4,
+    'excluded by pattern': 5,
+  };
+  const finalSkippedFiles: SkippedFile[] = [
+    ...skippedFiles,
+    ...oversizedSelectedPaths
+      .filter((path) => !budgetSkippedSet.has(path))
+      .map((path) => ({ path, reason: 'budget exhausted' as const })),
+  ].sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
+  const unlisted = unlistedSkippedCount(finalSkippedFiles);
+  if (unlisted > 0) {
+    deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
+  }
+
   const summary =
     summaries.join('\n\n') || 'The model did not return a summary for this pull request.';
   const { anchored, unanchored } = anchorFindings(findings, reviewed);
 
   // Paths whose previous inline comments are replaced with this run's findings:
   // exactly the files that were re-reviewed (plus their old names on renames).
-  const reReviewedPaths = incrementalSince
-    ? new Set(
-        reviewed.flatMap((diff) =>
-          diff.previousPath ? [diff.path, diff.previousPath] : [diff.path],
-        ),
-      )
-    : undefined;
+  const reReviewedPaths = incrementalSince || budgetExhausted ? processedPaths : undefined;
   const carriedUnanchored =
     reReviewedPaths && previous?.unanchoredFindings
       ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
@@ -523,12 +557,17 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     allUnanchored,
     sawUsage ? totalUsage : undefined,
     {
-      headSha: pullRequest.headSha || undefined,
-      mergeBaseSha: currentMergeBase,
+      ...(budgetExhausted
+        ? {}
+        : {
+            headSha: pullRequest.headSha || undefined,
+            mergeBaseSha: currentMergeBase,
+          }),
       unanchoredFindings: allUnanchored,
-      skippedFiles,
-      ...(incrementalSince
-        ? { incremental: { since: incrementalSince, files: reviewed.length } }
+      skippedFiles: finalSkippedFiles,
+      budgetSkippedFiles,
+      ...(incrementalSince && !budgetExhausted
+        ? { incremental: { since: incrementalSince, files: processedFileCount } }
         : {}),
     },
   );
@@ -591,6 +630,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.setOutput('summary', summary);
   deps.setOutput('findings_count', anchored.length);
   deps.setOutput('comment_id', summaryCommentId);
+  deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
 
   applyFailGate([
     ...failCandidates(

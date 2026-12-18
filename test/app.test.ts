@@ -600,6 +600,109 @@ describe('run', () => {
     assert.match(String(summary?.body), new RegExp(`${expected} tokens`));
   });
 
+  function budgetChat(usage?: { promptTokens: number; completionTokens: number; totalTokens: number }) {
+    return async (_options: Parameters<Deps['chat']>[0], messages: Parameters<Deps['chat']>[1]) => {
+      const userPrompt = messages[1]?.content ?? '';
+      recorded.prompts.push(userPrompt);
+      const path = /### ([^\s]+)/.exec(userPrompt)?.[1] ?? 'file-0.ts';
+      return {
+        content: JSON.stringify({
+          summary: 'Chunk summary.',
+          findings: [
+            { path, line: 2, severity: 'major', title: 'Issue', body: 'Body' },
+          ],
+        }),
+        ...(usage ? { usage } : {}),
+      };
+    };
+  }
+
+  const budgetFiles = Array.from({ length: 3 }, (_, index) => ({
+    filename: `file-${index}.ts`,
+    status: 'modified',
+    additions: 1,
+    deletions: 0,
+    patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+  }));
+
+  it('stops mid-run when max_total_tokens is reached', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat({ promptTokens: 600, completionTokens: 400, totalTokens: 1000 }),
+          loadConfig: () =>
+            config({ maxDiffChars: 100, maxTotalTokens: 1500, failOn: 'major' }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 2);
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.ok(recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /### Not reviewed \(budget\)/);
+    assert.match(String(summary?.body), /`file-2\.ts` - max_total_tokens budget reached/);
+    assert.doesNotMatch(String(summary?.body), /`file-2\.ts` - budget exhausted/);
+    assert.doesNotMatch(String(summary?.body), /:sha=sha123/);
+    assert.doesNotMatch(String(summary?.body), /:merge-base=/);
+  });
+
+  it('reviews all chunks and reports budget_exhausted false when under the cap', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat({ promptTokens: 600, completionTokens: 400, totalTokens: 1000 }),
+          loadConfig: () => config({ maxDiffChars: 100, maxTotalTokens: 10000 }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 3);
+    assert.equal(recorded.outputs.budget_exhausted, 'false');
+    assert.ok(!recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.doesNotMatch(String(summary?.body), /Not reviewed \(budget\)/);
+  });
+
+  it('falls back to an estimate when response usage is missing', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat(undefined),
+          loadConfig: () => config({ maxDiffChars: 100, maxTotalTokens: 50 }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 1);
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.ok(recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+  });
+
+  it('keeps the unlimited default behaviour when max_total_tokens is unset', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat({ promptTokens: 600, completionTokens: 400, totalTokens: 1000 }),
+          loadConfig: () => config({ maxDiffChars: 100 }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 3);
+    assert.equal(recorded.outputs.budget_exhausted, 'false');
+    assert.ok(!recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+  });
+
   it('sets the documented outputs', async () => {
     await run(deps(recorded, {}, oneFile));
 
@@ -607,6 +710,7 @@ describe('run', () => {
     assert.equal(recorded.outputs.findings_count, 1);
     assert.equal(recorded.outputs.comment_id, '100');
     assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.outputs.budget_exhausted, 'false');
   });
 
   it('writes the job summary', async () => {
@@ -789,6 +893,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -806,6 +911,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -824,6 +930,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'false',
     });
     assert.ok(
@@ -863,6 +970,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'false',
     });
     assert.equal(recorded.failures.length, 0);
@@ -1002,6 +1110,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'false',
     });
   });
@@ -1247,6 +1356,7 @@ describe('run', () => {
         summary: 'Skipped: pull request is a draft (review_drafts is false).',
         findings_count: 0,
         comment_id: '',
+        budget_exhausted: 'false',
         failed: 'false',
       });
     });
@@ -1974,6 +2084,141 @@ describe('run', () => {
       );
 
       assert.match(String(recorded.updated[0]?.body), /`src\/other\.ts` - budget exhausted/);
+    });
+
+    it('keeps inline comments and unanchored findings for budget-skipped files on incremental runs', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'file-2.ts',
+            line: 1,
+            severity: 'critical',
+            title: 'Persisted critical',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const files = Array.from({ length: 3 }, (_, index) => ({
+        filename: `file-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+      }));
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [0, 1, 2].map((index) => ({
+          id: 10 + index,
+          body: '<!-- ollama-review-action:inline severity=major -->old finding',
+          path: `file-${index}.ts`,
+          user: { login: 'bot' },
+        })),
+        compare: { behind_by: 0, files: files.map((file) => ({ filename: file.filename })) },
+      };
+      let calls = 0;
+      const chat: Deps['chat'] = async () => {
+        calls += 1;
+        return {
+          content: JSON.stringify({ summary: 'Chunk summary.', findings: [] }),
+          usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+        };
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            chat,
+            loadConfig: () =>
+              config({
+                maxDiffChars: 100,
+                maxTotalTokens: 1500,
+                failOn: 'critical',
+                failOnUnanchored: true,
+              }),
+          },
+          files,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(calls, 2);
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      const body = String(recorded.updated[0]?.body);
+      assert.match(body, /### Not reviewed \(budget\)/);
+      assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
+      assert.match(body, /Persisted critical/);
+      assert.doesNotMatch(body, /Incremental review/);
+      assert.doesNotMatch(body, /:sha=sha123/);
+      assert.doesNotMatch(body, /:merge-base=/);
+      assert.equal(recorded.outputs.failed, 'true');
+    });
+
+    it('falls back to a full review after a budget-exhausted run and keeps skipped files state', async () => {
+      const payload =
+        'W3sicGF0aCI6ImZpbGUtMi50cyIsImxpbmUiOjEsInNldmVyaXR5IjoiY3JpdGljYWwiLCJ0aXRsZSI6IlBlcnNpc3RlZCBjcml0aWNhbCIsImJvZHkiOiJTdGlsbCBhcHBsaWVzLiJ9XQ';
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:unanchored=${payload} -->\n## Ollama review\n`;
+      const files = Array.from({ length: 3 }, (_, index) => ({
+        filename: `file-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+      }));
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [0, 1, 2].map((index) => ({
+          id: 10 + index,
+          body: '<!-- ollama-review-action:inline severity=major -->old finding',
+          path: `file-${index}.ts`,
+          user: { login: 'bot' },
+        })),
+      };
+      let calls = 0;
+      const chat: Deps['chat'] = async () => {
+        calls += 1;
+        return {
+          content: JSON.stringify({ summary: 'Chunk summary.', findings: [] }),
+          usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+        };
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            chat,
+            loadConfig: () =>
+              config({
+                maxDiffChars: 100,
+                maxTotalTokens: 1500,
+                failOn: 'critical',
+                failOnUnanchored: true,
+              }),
+          },
+          files,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(calls, 2);
+      assert.equal(recorded.created.filter((call) => 'issue_number' in call).length, 0);
+      assert.equal(recorded.updated.length, 1);
+      assert.equal(recorded.updated[0]?.comment_id, 42);
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      const body = String(recorded.updated[0]?.body);
+      assert.match(body, /### Not reviewed \(budget\)/);
+      assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
+      assert.match(body, /Persisted critical/);
+      assert.doesNotMatch(body, /Incremental review/);
+      assert.doesNotMatch(body, /:sha=/);
+      assert.doesNotMatch(body, /:merge-base=/);
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.equal(recorded.outputs.budget_exhausted, 'true');
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {

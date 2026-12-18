@@ -27,6 +27,7 @@ export interface Config {
   incremental: boolean;
   reviewDrafts: boolean;
   verify: boolean;
+  maxTotalTokens?: number;
 }
 
 function getIntInput(name: string, fallback: number): number {
@@ -166,6 +167,18 @@ export function loadConfig(): Config {
     .map((pattern: string) => pattern.trim())
     .filter((pattern: string) => pattern !== '');
 
+  const maxTotalTokensRaw = getInput('max_total_tokens').trim();
+  let maxTotalTokens: number | undefined;
+  if (maxTotalTokensRaw !== '') {
+    const value = Number(maxTotalTokensRaw);
+    if (!Number.isFinite(value) || Math.floor(value) < 1) {
+      throw new Error(
+        `Input "max_total_tokens" must be a positive integer, got "${maxTotalTokensRaw}".`,
+      );
+    }
+    maxTotalTokens = Math.floor(value);
+  }
+
   return {
     model,
     apiKey,
@@ -186,5 +199,6 @@ export function loadConfig(): Config {
     incremental: getBoolInput('incremental', true),
     reviewDrafts: getBoolInput('review_drafts', false),
     verify: getBoolInput('verify', false),
+    ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
   };
 }

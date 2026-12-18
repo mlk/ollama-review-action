@@ -117,6 +117,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
 | `incremental` | `true` | On pushes to an already-reviewed pull request, only re-review the files that changed since the last review. Set to `false` to always review the full diff. |
 | `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at. If the verify call fails, the original findings are posted and a warning is logged. Verify tokens count toward the usage footer. The overall summary text comes from the first pass and is not re-checked; it may mention a finding the verify pass dropped. |
+| `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline from the summary marker so the next run performs a full review (if the budget keeps tripping at the same chunk, later files are not reviewed until it is raised). |
 | `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when this is `false`, but keeping it also avoids starting a runner on every draft push; remove it only together with setting this to `true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
 
 ## The Ollama host and TLS
@@ -141,8 +142,9 @@ Anything else fails the action at startup with a clear error, before any network
 | `findings_count` | Number of findings posted as inline comments. |
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
+| `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
 
-On the currently pinned release, `summary`, `findings_count`, and `comment_id` are left unset when a run exits early (for example when there are no changed files); the next pins PR removes this note.
+On the currently pinned release, `summary`, `findings_count`, `comment_id`, and `budget_exhausted` are left unset when a run exits early (`budget_exhausted` does not exist there at all); the next pins PR removes this note.
 
 ## Blocking a pull request
 
@@ -205,7 +207,7 @@ You can also add one-off instructions with the `prompt` input:
 1. The action fetches the changed files and their patches from the GitHub API and parses each hunk, tracking line numbers in both the old and new revision. It also reads the files listed in `context_files` (`AGENTS.md` and `README.md` by default) from the base commit - so a pull request cannot inject its own guidance - to give the model the project's own conventions.
 2. The diff is rendered with explicit line numbers, so the model can point at a specific line instead of guessing.
 3. Diffs larger than `max_diff_chars` are split into chunks and reviewed in separate requests; the findings are merged afterwards.
-4. The model returns JSON (`summary` + `findings`). The action parses it, tolerating markdown fences and reasoning blocks. When `verify: true`, a second temperature-0 pass re-checks the findings against the diff and drops unsupported ones; if that pass fails, the original findings are kept.
+4. The model returns JSON (`summary` + `findings`). The action parses it, tolerating markdown fences and reasoning blocks. When `verify: true`, a second temperature-0 pass re-checks the findings against the diff and drops unsupported ones; if that pass fails, the original findings are kept. When `max_total_tokens` is set, each chunk checks accumulated token usage first and skips remaining chunks once the budget is reached.
 5. Each finding is anchored to a line GitHub accepts a comment on. Findings that land on a line outside the diff are either snapped to the nearest valid line or listed in the summary under "Other observations". Files that were skipped (missing patch, excluded by pattern, over `max_files`, zero reviewable lines, or deleted), plus files whose diff alone exceeds `max_diff_chars` and was therefore only partially reviewed, are listed under "Not reviewed" (up to 20 entries, with any overflow noted; the full list is in the job log). If every changed file is skipped, the action exits without posting a review summary and the reasons remain in the job log.
 6. The summary is posted as a sticky pull request comment and each finding is posted as an inline review comment on the changed line.
 7. When the pull request is pushed to again, the action compares the head commit and merge base against the values recorded in the summary comment and re-reviews only the files that changed since then; the rest of the pull request is left alone. If the base was rewritten or retargeted it falls back to a full review. The previous summary comment is edited in place and the inline comments for the re-reviewed files are replaced, so a busy pull request does not fill up with stale reviews.
@@ -221,6 +223,7 @@ On a `synchronize` event the action does not blindly re-review the whole pull re
 - A base that only advanced normally (including a merge of the base branch into the pull request) does not trigger a full review; it continues from the previous head, as long as the old merge base is still an ancestor of the new one.
 - The first review on a pull request, a legacy summary marker without a recorded merge base, or a missing previous summary comment is always a full review; the marker then records the merge base going forward.
 - Pushing with no new commits is a no-op only if the merge base is also unchanged: the recorded head SHA and merge base match and the action exits without calling the model.
+- A run that exhausts `max_total_tokens` does not record a new incremental baseline, so the next run falls back to a full review and can pick up the files skipped for budget.
 - Set `incremental: false` to always review the full diff.
 
 Note that the action only runs on pull request events. A base-only change (a base rewrite or retarget with no new push to the head) produces no run of its own; the fallback to a full review happens on the next run that does occur.
