@@ -42,10 +42,14 @@ function declarationNameNode(symbol) {
  * another (or the same) source file.
  *
  * @param {Array<{ fileName: string; text: string }>} sources
+ * @param {{ allowDiskFallback?: boolean }} [options] when
+ *   `allowDiskFallback` is true, unresolved paths may be read from disk (used
+ *   by the CLI for package imports); it defaults to false so the analyzer is
+ *   hermetic.
  * @returns {Array<{ fileName: string; line: number; name: string }>} diagnostics
  *   with 1-based line numbers, deduplicated by declaration.
  */
-function findDeadExports(sources, { allowDiskFallback = true } = {}) {
+function findDeadExports(sources, { allowDiskFallback = false } = {}) {
   const sourcesByPath = new Map();
   for (const source of sources) {
     sourcesByPath.set(normalizePath(source.fileName), source);
@@ -71,6 +75,8 @@ function findDeadExports(sources, { allowDiskFallback = true } = {}) {
     strict: true,
     skipLibCheck: true,
     noEmit: true,
+    // Shared with the CLI run on purpose: the analysis only resolves symbols
+    // declared in src/, so it does not need lib.d.ts or @types.
     noLib: true,
     types: [],
   };

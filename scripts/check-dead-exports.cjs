@@ -25,7 +25,7 @@ const sources = collectTsFiles(srcDir).map((fileName) => ({
   fileName,
   text: fs.readFileSync(fileName, 'utf8'),
 }));
-const dead = findDeadExports(sources);
+const dead = findDeadExports(sources, { allowDiskFallback: true });
 if (dead.length > 0) {
   console.error('Found exported symbols with no reference in src/:');
   for (const entry of dead) {
