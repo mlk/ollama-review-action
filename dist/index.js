@@ -36026,6 +36026,7 @@ async function run(deps = exports.defaultDeps) {
         deps.setOutput('summary', '');
         deps.setOutput('findings_count', 0);
         deps.setOutput('comment_id', '');
+        deps.setOutput('budget_exhausted', 'false');
     };
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
@@ -36034,6 +36035,7 @@ async function run(deps = exports.defaultDeps) {
         deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
         deps.setOutput('findings_count', 0);
         deps.setOutput('comment_id', '');
+        deps.setOutput('budget_exhausted', 'false');
         applyFailGate([]);
         return;
     }
@@ -36212,16 +36214,35 @@ async function run(deps = exports.defaultDeps) {
         'excluded by pattern': 5,
     };
     skippedFiles.sort((left, right) => skipPriority[left.reason] - skipPriority[right.reason]);
-    const unlisted = (0, render_1.unlistedSkippedCount)(skippedFiles);
-    if (unlisted > 0) {
-        deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
-    }
     deps.info(`Reviewing ${reviewed.length} file(s) in ${chunks.length} request(s).`);
     const summaries = [];
     const findings = [];
     const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     let sawUsage = false;
+    let budgetTokens = 0;
+    let budgetExhausted = false;
+    const budgetSkippedFiles = [];
+    const recordUsage = (response, promptText) => {
+        if (response.usage) {
+            totalUsage.promptTokens += response.usage.promptTokens;
+            totalUsage.completionTokens += response.usage.completionTokens;
+            totalUsage.totalTokens += response.usage.totalTokens;
+            sawUsage = true;
+            budgetTokens += response.usage.totalTokens;
+        }
+        else {
+            budgetTokens += Math.ceil((promptText.length + response.content.length) / 4);
+        }
+    };
     for (const [index, chunk] of chunks.entries()) {
+        if (config.maxTotalTokens !== undefined && budgetTokens >= config.maxTotalTokens) {
+            const remainingChunks = chunks.slice(index);
+            const remainingPaths = remainingChunks.flat().map((diff) => diff.path);
+            budgetSkippedFiles.push(...remainingPaths);
+            budgetExhausted = true;
+            deps.warning(`Token budget exhausted (max_total_tokens=${config.maxTotalTokens}); skipping ${remainingChunks.length} remaining chunk(s) (${remainingPaths.length} file(s)): ${remainingPaths.join(', ')}.`);
+            break;
+        }
         const diffText = (0, diff_1.truncate)((0, diff_1.renderDiff)(chunk), config.maxDiffChars);
         const userPrompt = (0, prompt_1.buildUserPrompt)(pullRequest, diffText, config.extraPrompt, chunk.length, contextFiles);
         const response = await deps.chat({
@@ -36234,12 +36255,7 @@ async function run(deps = exports.defaultDeps) {
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
         ]);
-        if (response.usage) {
-            totalUsage.promptTokens += response.usage.promptTokens;
-            totalUsage.completionTokens += response.usage.completionTokens;
-            totalUsage.totalTokens += response.usage.totalTokens;
-            sawUsage = true;
-        }
+        recordUsage(response, `${systemPrompt}\n${userPrompt}`);
         try {
             const review = (0, parse_1.parseReview)(response.content);
             summaries.push(review.summary);
@@ -36247,6 +36263,7 @@ async function run(deps = exports.defaultDeps) {
             if (config.verify && chunkFindings.length > 0) {
                 const beforeVerify = chunkFindings.length;
                 try {
+                    const verifyPrompt = (0, prompt_1.buildVerifyPrompt)(diffText, chunkFindings, contextFiles, config.extraPrompt);
                     const verifyResponse = await deps.chat({
                         host: config.host,
                         apiKey: config.apiKey,
@@ -36255,17 +36272,9 @@ async function run(deps = exports.defaultDeps) {
                         ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
                     }, [
                         { role: 'system', content: prompt_1.VERIFY_SYSTEM_PROMPT },
-                        {
-                            role: 'user',
-                            content: (0, prompt_1.buildVerifyPrompt)(diffText, chunkFindings, contextFiles, config.extraPrompt),
-                        },
+                        { role: 'user', content: verifyPrompt },
                     ]);
-                    if (verifyResponse.usage) {
-                        totalUsage.promptTokens += verifyResponse.usage.promptTokens;
-                        totalUsage.completionTokens += verifyResponse.usage.completionTokens;
-                        totalUsage.totalTokens += verifyResponse.usage.totalTokens;
-                        sawUsage = true;
-                    }
+                    recordUsage(verifyResponse, `${prompt_1.VERIFY_SYSTEM_PROMPT}\n${verifyPrompt}`);
                     const kept = new Set((0, parse_1.parseKeptIndices)(verifyResponse.content, chunkFindings.length));
                     chunkFindings = chunkFindings.filter((_, findingIndex) => kept.has(findingIndex + 1));
                     deps.info(`Verify pass kept ${chunkFindings.length} of ${beforeVerify} finding(s) for chunk ${index + 1}.`);
@@ -36280,6 +36289,12 @@ async function run(deps = exports.defaultDeps) {
             deps.warning(`Could not parse the model response for chunk ${index + 1}: ${error.message}`);
             deps.debug(response.content);
         }
+    }
+    const budgetSkippedSet = new Set(budgetSkippedFiles);
+    const finalSkippedFiles = skippedFiles.filter((skipped) => !(skipped.reason === 'budget exhausted' && budgetSkippedSet.has(skipped.path)));
+    const unlisted = (0, render_1.unlistedSkippedCount)(finalSkippedFiles);
+    if (unlisted > 0) {
+        deps.info(`${unlisted} skipped file(s) are not listed in the summary (see the job log).`);
     }
     const summary = summaries.join('\n\n') || 'The model did not return a summary for this pull request.';
     const { anchored, unanchored } = (0, github_2.anchorFindings)(findings, reviewed);
@@ -36304,7 +36319,8 @@ async function run(deps = exports.defaultDeps) {
         headSha: pullRequest.headSha || undefined,
         mergeBaseSha: currentMergeBase,
         unanchoredFindings: allUnanchored,
-        skippedFiles,
+        skippedFiles: finalSkippedFiles,
+        budgetSkippedFiles,
         ...(incrementalSince
             ? { incremental: { since: incrementalSince, files: reviewed.length } }
             : {}),
@@ -36346,6 +36362,7 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('summary', summary);
     deps.setOutput('findings_count', anchored.length);
     deps.setOutput('comment_id', summaryCommentId);
+    deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
     applyFailGate([
         ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
         ...(config.failOnUnanchored
@@ -36484,6 +36501,15 @@ function loadConfig() {
         .split(',')
         .map((pattern) => pattern.trim())
         .filter((pattern) => pattern !== '');
+    const maxTotalTokensRaw = (0, core_1.getInput)('max_total_tokens').trim();
+    let maxTotalTokens;
+    if (maxTotalTokensRaw !== '') {
+        const value = Number(maxTotalTokensRaw);
+        if (!Number.isFinite(value) || value <= 0) {
+            throw new Error(`Input "max_total_tokens" must be a positive number, got "${maxTotalTokensRaw}".`);
+        }
+        maxTotalTokens = Math.floor(value);
+    }
     return {
         model,
         apiKey,
@@ -36504,6 +36530,7 @@ function loadConfig() {
         incremental: getBoolInput('incremental', true),
         reviewDrafts: getBoolInput('review_drafts', false),
         verify: getBoolInput('verify', false),
+        ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
     };
 }
 
@@ -37873,6 +37900,19 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         const unlisted = unlistedSkippedCount(options.skippedFiles);
         if (unlisted > 0) {
             lines.push(`- and ${unlisted} more (see the job log)`);
+        }
+        lines.push('');
+    }
+    if (options.budgetSkippedFiles && options.budgetSkippedFiles.length > 0) {
+        lines.push('### Not reviewed (budget)');
+        lines.push('');
+        const listedBudget = options.budgetSkippedFiles.slice(0, exports.MAX_SKIPPED_FILES_LISTED);
+        for (const path of listedBudget) {
+            lines.push(`- \`${path}\` - token budget exhausted`);
+        }
+        const unlistedBudget = unlistedSkippedCount(options.budgetSkippedFiles);
+        if (unlistedBudget > 0) {
+            lines.push(`- and ${unlistedBudget} more (see the job log)`);
         }
         lines.push('');
     }

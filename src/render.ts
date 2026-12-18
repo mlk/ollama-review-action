@@ -6,7 +6,7 @@ export const MARKER_SUMMARY = '<!-- ollama-review-action:summary';
 export const MARKER_INLINE = '<!-- ollama-review-action:inline';
 export const MAX_SKIPPED_FILES_LISTED = 20;
 
-export function unlistedSkippedCount(files: SkippedFile[]): number {
+export function unlistedSkippedCount(files: readonly unknown[]): number {
   return Math.max(0, files.length - MAX_SKIPPED_FILES_LISTED);
 }
 
@@ -231,6 +231,8 @@ export interface SummaryBodyOptions {
   unanchoredFindings?: Finding[];
   /** Files skipped before or during review, listed under "Not reviewed". */
   skippedFiles?: SkippedFile[];
+  /** Files skipped because the token budget was exhausted, listed under "Not reviewed (budget)". */
+  budgetSkippedFiles?: string[];
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
 }
@@ -298,6 +300,20 @@ export function renderSummaryBody(
     const unlisted = unlistedSkippedCount(options.skippedFiles);
     if (unlisted > 0) {
       lines.push(`- and ${unlisted} more (see the job log)`);
+    }
+    lines.push('');
+  }
+
+  if (options.budgetSkippedFiles && options.budgetSkippedFiles.length > 0) {
+    lines.push('### Not reviewed (budget)');
+    lines.push('');
+    const listedBudget = options.budgetSkippedFiles.slice(0, MAX_SKIPPED_FILES_LISTED);
+    for (const path of listedBudget) {
+      lines.push(`- \`${path}\` - token budget exhausted`);
+    }
+    const unlistedBudget = unlistedSkippedCount(options.budgetSkippedFiles);
+    if (unlistedBudget > 0) {
+      lines.push(`- and ${unlistedBudget} more (see the job log)`);
     }
     lines.push('');
   }

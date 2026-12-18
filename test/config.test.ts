@@ -23,6 +23,7 @@ const ENV_KEYS = [
   'INPUT_INCREMENTAL',
   'INPUT_REVIEW_DRAFTS',
   'INPUT_VERIFY',
+  'INPUT_MAX_TOTAL_TOKENS',
   'OLLAMA_API_KEY',
   'GITHUB_TOKEN',
 ];
@@ -117,6 +118,7 @@ describe('loadConfig', () => {
     assert.equal(config.postReview, true);
     assert.equal(config.reviewDrafts, false);
     assert.equal(config.verify, false);
+    assert.equal(config.maxTotalTokens, undefined);
     assert.deepEqual(config.excludePaths, []);
     // The default list lives in action.yml; the loader only sees the input value.
     assert.deepEqual(config.contextFiles, []);
@@ -199,6 +201,19 @@ describe('loadConfig', () => {
     assert.equal(loadConfig().verify, false);
     process.env.INPUT_VERIFY = 'true';
     assert.equal(loadConfig().verify, true);
+  });
+
+  it('leaves max_total_tokens unlimited by default and parses a positive cap', () => {
+    baseEnv();
+    assert.equal(loadConfig().maxTotalTokens, undefined);
+    process.env.INPUT_MAX_TOTAL_TOKENS = '5000';
+    assert.equal(loadConfig().maxTotalTokens, 5000);
+  });
+
+  it('rejects a non-positive max_total_tokens', () => {
+    baseEnv();
+    process.env.INPUT_MAX_TOTAL_TOKENS = '0';
+    assert.throws(() => loadConfig(), /Input "max_total_tokens" must be a positive number/);
   });
 
   it('accepts a fail_on severity', () => {

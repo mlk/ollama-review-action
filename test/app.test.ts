@@ -600,6 +600,106 @@ describe('run', () => {
     assert.match(String(summary?.body), new RegExp(`${expected} tokens`));
   });
 
+  function budgetChat(usage?: { promptTokens: number; completionTokens: number; totalTokens: number }) {
+    return async (_options: Parameters<Deps['chat']>[0], messages: Parameters<Deps['chat']>[1]) => {
+      const userPrompt = messages[1]?.content ?? '';
+      recorded.prompts.push(userPrompt);
+      const path = /### ([^\s]+)/.exec(userPrompt)?.[1] ?? 'file-0.ts';
+      return {
+        content: JSON.stringify({
+          summary: 'Chunk summary.',
+          findings: [
+            { path, line: 2, severity: 'major', title: 'Issue', body: 'Body' },
+          ],
+        }),
+        ...(usage ? { usage } : {}),
+      };
+    };
+  }
+
+  const budgetFiles = Array.from({ length: 3 }, (_, index) => ({
+    filename: `file-${index}.ts`,
+    status: 'modified',
+    additions: 1,
+    deletions: 0,
+    patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+  }));
+
+  it('stops mid-run when max_total_tokens is reached', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat({ promptTokens: 600, completionTokens: 400, totalTokens: 1000 }),
+          loadConfig: () =>
+            config({ maxDiffChars: 100, maxTotalTokens: 1500, failOn: 'major' }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 2);
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.equal(recorded.outputs.failed, 'true');
+    assert.ok(recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.match(String(summary?.body), /### Not reviewed \(budget\)/);
+    assert.match(String(summary?.body), /`file-2\.ts` - token budget exhausted/);
+  });
+
+  it('reviews all chunks and reports budget_exhausted false when under the cap', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat({ promptTokens: 600, completionTokens: 400, totalTokens: 1000 }),
+          loadConfig: () => config({ maxDiffChars: 100, maxTotalTokens: 10000 }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 3);
+    assert.equal(recorded.outputs.budget_exhausted, 'false');
+    assert.ok(!recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.doesNotMatch(String(summary?.body), /Not reviewed \(budget\)/);
+  });
+
+  it('falls back to an estimate when response usage is missing', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat(undefined),
+          loadConfig: () => config({ maxDiffChars: 100, maxTotalTokens: 50 }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 1);
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.ok(recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+  });
+
+  it('keeps the unlimited default behaviour when max_total_tokens is unset', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: budgetChat({ promptTokens: 600, completionTokens: 400, totalTokens: 1000 }),
+          loadConfig: () => config({ maxDiffChars: 100 }),
+        },
+        budgetFiles,
+      ),
+    );
+
+    assert.equal(recorded.prompts.length, 3);
+    assert.equal(recorded.outputs.budget_exhausted, 'false');
+    assert.ok(!recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
+  });
+
   it('sets the documented outputs', async () => {
     await run(deps(recorded, {}, oneFile));
 
@@ -607,6 +707,7 @@ describe('run', () => {
     assert.equal(recorded.outputs.findings_count, 1);
     assert.equal(recorded.outputs.comment_id, '100');
     assert.equal(recorded.outputs.failed, 'false');
+    assert.equal(recorded.outputs.budget_exhausted, 'false');
   });
 
   it('writes the job summary', async () => {
@@ -789,6 +890,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -806,6 +908,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -824,6 +927,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'false',
     });
     assert.ok(
@@ -863,6 +967,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'false',
     });
     assert.equal(recorded.failures.length, 0);
@@ -1002,6 +1107,7 @@ describe('run', () => {
       summary: '',
       findings_count: 0,
       comment_id: '',
+      budget_exhausted: 'false',
       failed: 'false',
     });
   });
@@ -1247,6 +1353,7 @@ describe('run', () => {
         summary: 'Skipped: pull request is a draft (review_drafts is false).',
         findings_count: 0,
         comment_id: '',
+        budget_exhausted: 'false',
         failed: 'false',
       });
     });

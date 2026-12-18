@@ -115,6 +115,14 @@ inputs:
       support; see the README `verify` documentation for failure handling.
     required: false
     default: 'false'
+  max_total_tokens:
+    description: |
+      Maximum total tokens (review + verify) to spend in one run. Unset means
+      unlimited. Before each chunk, actual usage is compared with the budget and
+      remaining chunks are skipped when exhausted; skipped files are listed in
+      the summary under "Not reviewed (budget)".
+    required: false
+    default: ''
 
 outputs:
   summary:
@@ -125,6 +133,8 @@ outputs:
     description: 'ID of the pull request comment holding the review summary.'
   failed:
     description: '"true" when the review contains a finding at or above the fail_on severity.'
+  budget_exhausted:
+    description: '"true" when max_total_tokens stopped remaining chunks from being reviewed.'
 
 runs:
   using: 'node24'
