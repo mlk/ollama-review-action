@@ -127,6 +127,45 @@ describe('renderFindingBody', () => {
     assert.match(body, /!\[block\]\(https:\/\/example\.com\/block\.png\)/);
   });
 
+  it('escapes shortcut-reference and nested-bracket images', () => {
+    const body = renderFindingBody(
+      finding({
+        body: [
+          '![pixel]',
+          '',
+          '[pixel]: https://evil.example/p.png',
+          '![a[b]](https://evil.example/nested.png)',
+        ].join('\n'),
+      }),
+    );
+
+    assert.doesNotMatch(body, /!\[pixel\]/);
+    assert.doesNotMatch(body, /!\[a\[b\]\]/);
+    assert.match(body, /!\\\[pixel\]/);
+    assert.match(body, /!\\\[a\[b\]\]\(https:\/\/evil\.example\/nested\.png\)/);
+  });
+
+  it('removes multi-line img tags', () => {
+    const body = renderFindingBody(
+      finding({ body: '<img\nsrc="https://evil.example/p.png">' }),
+    );
+
+    assert.match(body, /\[image removed\]/);
+    assert.doesNotMatch(body, /<img/i);
+  });
+
+  it('only treats valid CommonMark fences as code', () => {
+    const indented = renderFindingBody(
+      finding({ body: '    ```\n![track](https://evil.example/p.png)' }),
+    );
+    const inlineFence = renderFindingBody(
+      finding({ body: '```inline``` ![track](https://evil.example/q.png)' }),
+    );
+
+    assert.match(indented, /\[image: track\]\(https:\/\/evil\.example\/p\.png\)/);
+    assert.match(inlineFence, /\[image: track\]\(https:\/\/evil\.example\/q\.png\)/);
+  });
+
   it('round-trips the severity through the marker', () => {
     const body = renderFindingBody(finding({ severity: 'blocker' }));
     assert.equal(parseInlineSeverity(body), 'blocker');

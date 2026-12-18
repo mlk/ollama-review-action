@@ -77,14 +77,11 @@ function neutralizeImagesInLine(line: string): string {
         index += reference[0].length;
         continue;
       }
-    }
-    if (line[index] === '<') {
-      const imageTag = /^<img\b[^>]*>/i.exec(line.slice(index));
-      if (imageTag) {
-        result += '[image removed]';
-        index += imageTag[0].length;
-        continue;
-      }
+      // Escape any other `![` so shortcut references and nested-bracket
+      // images cannot slip through as images.
+      result += '!\\[';
+      index += 2;
+      continue;
     }
     result += line[index];
     index += 1;
@@ -93,13 +90,19 @@ function neutralizeImagesInLine(line: string): string {
 }
 
 function neutralizeExternalImages(text: string): string {
-  const lines = text.split('\n');
+  // Strip <img ...> before splitting so newlines inside the tag cannot hide it.
+  const stripped = text.replace(/<img\b[\s\S]*?>/gi, '[image removed]');
+  const lines = stripped.split('\n');
   let fence: string | undefined;
   const output: string[] = [];
   for (const line of lines) {
     if (!fence) {
-      const open = /^\s*(`{3,}|~{3,})/.exec(line);
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (open?.[1]) {
+        if (open[1][0] === '`' && (open[2] ?? '').includes('`')) {
+          output.push(neutralizeImagesInLine(line));
+          continue;
+        }
         fence = open[1];
         output.push(line);
         continue;
@@ -108,7 +111,7 @@ function neutralizeExternalImages(text: string): string {
       continue;
     }
     output.push(line);
-    const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+    const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
     if (close?.[1] && close[1][0] === fence[0] && close[1].length >= fence.length) {
       fence = undefined;
     }
