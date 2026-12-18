@@ -38,32 +38,123 @@ export function isValidSuggestion(finding: Finding): boolean {
   return lines.length === expected && lines.every((line) => line.trim() !== '');
 }
 
+const ACTION_MARKER_RE = /<!--\s*ollama-review-action:[\s\S]*?-->/gi;
+const ACTION_MARKER_PREFIX_RE = /<!--\s*ollama-review-action:/gi;
+
+function stripActionMarkers(text: string): string {
+  return text.replace(ACTION_MARKER_RE, '').replace(ACTION_MARKER_PREFIX_RE, '');
+}
+
+function neutralizeImagesInLine(line: string): string {
+  let result = '';
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] === '`') {
+      let ticks = 1;
+      while (line[index + ticks] === '`') {
+        ticks += 1;
+      }
+      const fence = '`'.repeat(ticks);
+      const close = line.indexOf(fence, index + ticks);
+      if (close !== -1) {
+        result += line.slice(index, close + ticks);
+        index = close + ticks;
+        continue;
+      }
+    }
+    if (line[index] === '!' && line[index + 1] === '[') {
+      const inline = /^!\[([^\]]*)\]\(([^)\n]+)\)/.exec(line.slice(index));
+      if (inline) {
+        const alt = inline[1] ? `image: ${inline[1]}` : 'image';
+        result += `[${alt}](${inline[2]})`;
+        index += inline[0].length;
+        continue;
+      }
+      const reference = /^!\[([^\]]*)\]\[([^\]]*)\]/.exec(line.slice(index));
+      if (reference) {
+        const alt = reference[1] ? `image: ${reference[1]}` : 'image';
+        result += `[${alt}][${reference[2]}]`;
+        index += reference[0].length;
+        continue;
+      }
+    }
+    if (line[index] === '<') {
+      const imageTag = /^<img\b[^>]*>/i.exec(line.slice(index));
+      if (imageTag) {
+        result += '[image removed]';
+        index += imageTag[0].length;
+        continue;
+      }
+    }
+    result += line[index];
+    index += 1;
+  }
+  return result;
+}
+
+function neutralizeExternalImages(text: string): string {
+  const lines = text.split('\n');
+  let fence: string | undefined;
+  const output: string[] = [];
+  for (const line of lines) {
+    if (!fence) {
+      const open = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (open?.[1]) {
+        fence = open[1];
+        output.push(line);
+        continue;
+      }
+      output.push(neutralizeImagesInLine(line));
+      continue;
+    }
+    output.push(line);
+    const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+    if (close?.[1] && close[1][0] === fence[0] && close[1].length >= fence.length) {
+      fence = undefined;
+    }
+  }
+  return output.join('\n');
+}
+
+/** Sanitises model-generated text before it is embedded in markdown comments. */
+function sanitizeModelText(text: string): string {
+  return neutralizeExternalImages(stripActionMarkers(text));
+}
+
 export function renderFindingBody(finding: Finding): string {
   const parts: string[] = [];
+  const title = sanitizeModelText(finding.title);
+  const bodyText = sanitizeModelText(finding.body);
+  const suggestion = finding.suggestion ? sanitizeModelText(finding.suggestion) : undefined;
 
-  parts.push(`**${severityEmoji(finding.severity)} \`${finding.severity}\` - ${finding.title}**`);
+  parts.push(`**${severityEmoji(finding.severity)} \`${finding.severity}\` - ${title}**`);
   parts.push('');
 
-  if (finding.body) {
-    parts.push(finding.body);
+  if (bodyText) {
+    parts.push(bodyText);
     parts.push('');
   }
 
-  if (finding.suggestion) {
-    if (isValidSuggestion(finding)) {
+  if (suggestion) {
+    const renderedFinding = { ...finding, suggestion };
+    if (isValidSuggestion(renderedFinding)) {
+      parts.push('Model-generated suggestion (review before applying):');
+      parts.push('');
       parts.push('```suggest');
-      parts.push(finding.suggestion.replace(/\n$/, ''));
+      parts.push(suggestion.replace(/\n$/, ''));
       parts.push('```');
     } else {
-      parts.push('Suggested change:');
+      parts.push('Suggested change: model-generated; review before applying.');
       parts.push('');
       parts.push('```');
-      parts.push(finding.suggestion.replace(/\n$/, ''));
+      parts.push(suggestion.replace(/\n$/, ''));
       parts.push('```');
     }
     parts.push('');
   }
 
+  parts.push('<sub>Model-generated finding - verify against the diff before acting.</sub>');
+  parts.push('');
   parts.push(`${MARKER_INLINE} severity=${finding.severity} -->`);
 
   return parts.join('\n').trimEnd();
@@ -263,7 +354,7 @@ export function renderSummaryBody(
   lines.push('');
   lines.push('## Ollama review');
   lines.push('');
-  lines.push(summary);
+  lines.push(sanitizeModelText(summary));
   lines.push('');
 
   if (options.incremental) {
@@ -278,11 +369,14 @@ export function renderSummaryBody(
     lines.push('### Other observations');
     lines.push('');
     for (const finding of preparedUnanchored.findings) {
+      const title = sanitizeModelText(finding.title);
+      const body = sanitizeModelText(finding.body);
+      const path = sanitizeModelText(finding.path);
       lines.push(
-        `- **\`${finding.severity}\`** ${finding.title} - \`${finding.path}\` (line ${finding.line})`,
+        `- **\`${finding.severity}\`** ${title} - \`${path}\` (line ${finding.line})`,
       );
-      if (finding.body) {
-        lines.push(`  ${finding.body.replace(/\n+/g, ' ')}`);
+      if (body) {
+        lines.push(`  ${body.replace(/\n+/g, ' ')}`);
       }
     }
     lines.push('');
@@ -320,7 +414,7 @@ export function renderSummaryBody(
 
   const format = (value: number): string => value.toLocaleString('en-US');
   const footer = [
-    `Reviewed with \`${model}\` - ${findings.length} finding${findings.length === 1 ? '' : 's'}.`,
+    `Model-generated review with \`${model}\` - ${findings.length} finding${findings.length === 1 ? '' : 's'}.`,
   ];
 
   if (usage) {
