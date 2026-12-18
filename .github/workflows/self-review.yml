@@ -14,7 +14,11 @@ concurrency:
 
 jobs:
   review:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Keep the draft guard until the pinned SHA includes review_drafts; after
+    # the pins PR moves the SHA, the action can skip drafts via review_drafts.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

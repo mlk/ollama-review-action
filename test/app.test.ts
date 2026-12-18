@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import * as github from '@actions/github';
 
@@ -546,6 +546,16 @@ describe('run', () => {
   });
 
   describe('draft pull requests', () => {
+    let savedPayload: typeof github.context.payload;
+
+    beforeEach(() => {
+      savedPayload = github.context.payload;
+    });
+
+    afterEach(() => {
+      github.context.payload = savedPayload;
+    });
+
     function setDraft(draft: boolean): void {
       github.context.payload = {
         number: 7,
