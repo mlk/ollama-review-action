@@ -532,7 +532,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   // Paths whose previous inline comments are replaced with this run's findings:
   // exactly the files that were re-reviewed (plus their old names on renames).
-  const reReviewedPaths = incrementalSince ? processedPaths : undefined;
+  const reReviewedPaths = incrementalSince || budgetExhausted ? processedPaths : undefined;
   const carriedUnanchored =
     reReviewedPaths && previous?.unanchoredFindings
       ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))

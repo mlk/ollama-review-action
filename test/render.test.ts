@@ -259,8 +259,8 @@ describe('renderSummaryBody', () => {
     });
 
     assert.match(body, /### Not reviewed \(budget\)/);
-    assert.match(body, /`file-1\.ts` - token budget exhausted/);
-    assert.match(body, /`file-2\.ts` - token budget exhausted/);
+    assert.match(body, /`file-1\.ts` - max_total_tokens budget reached/);
+    assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
   });
 
   it('omits the Not reviewed section when nothing was skipped', () => {

@@ -36316,7 +36316,7 @@ async function run(deps = exports.defaultDeps) {
     const { anchored, unanchored } = (0, github_2.anchorFindings)(findings, reviewed);
     // Paths whose previous inline comments are replaced with this run's findings:
     // exactly the files that were re-reviewed (plus their old names on renames).
-    const reReviewedPaths = incrementalSince ? processedPaths : undefined;
+    const reReviewedPaths = incrementalSince || budgetExhausted ? processedPaths : undefined;
     const carriedUnanchored = reReviewedPaths && previous?.unanchoredFindings
         ? previous.unanchoredFindings.filter((finding) => !reReviewedPaths.has(finding.path))
         : [];
@@ -37926,7 +37926,7 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         lines.push('');
         const listedBudget = options.budgetSkippedFiles.slice(0, exports.MAX_SKIPPED_FILES_LISTED);
         for (const path of listedBudget) {
-            lines.push(`- \`${path}\` - token budget exhausted`);
+            lines.push(`- \`${path}\` - max_total_tokens budget reached`);
         }
         const unlistedBudget = unlistedSkippedCount(options.budgetSkippedFiles);
         if (unlistedBudget > 0) {

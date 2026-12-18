@@ -309,7 +309,7 @@ export function renderSummaryBody(
     lines.push('');
     const listedBudget = options.budgetSkippedFiles.slice(0, MAX_SKIPPED_FILES_LISTED);
     for (const path of listedBudget) {
-      lines.push(`- \`${path}\` - token budget exhausted`);
+      lines.push(`- \`${path}\` - max_total_tokens budget reached`);
     }
     const unlistedBudget = unlistedSkippedCount(options.budgetSkippedFiles);
     if (unlistedBudget > 0) {

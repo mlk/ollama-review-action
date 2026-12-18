@@ -644,7 +644,7 @@ describe('run', () => {
     assert.ok(recorded.warnings.some((line) => /Token budget exhausted/i.test(line)));
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /### Not reviewed \(budget\)/);
-    assert.match(String(summary?.body), /`file-2\.ts` - token budget exhausted/);
+    assert.match(String(summary?.body), /`file-2\.ts` - max_total_tokens budget reached/);
     assert.doesNotMatch(String(summary?.body), /`file-2\.ts` - budget exhausted/);
     assert.doesNotMatch(String(summary?.body), /:sha=sha123/);
     assert.doesNotMatch(String(summary?.body), /:merge-base=/);
@@ -2149,12 +2149,76 @@ describe('run', () => {
       assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
       const body = String(recorded.updated[0]?.body);
       assert.match(body, /### Not reviewed \(budget\)/);
-      assert.match(body, /`file-2\.ts` - token budget exhausted/);
+      assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
       assert.match(body, /Persisted critical/);
       assert.doesNotMatch(body, /Incremental review/);
       assert.doesNotMatch(body, /:sha=sha123/);
       assert.doesNotMatch(body, /:merge-base=/);
       assert.equal(recorded.outputs.failed, 'true');
+    });
+
+    it('falls back to a full review after a budget-exhausted run and keeps skipped files state', async () => {
+      const payload =
+        'W3sicGF0aCI6ImZpbGUtMi50cyIsImxpbmUiOjEsInNldmVyaXR5IjoiY3JpdGljYWwiLCJ0aXRsZSI6IlBlcnNpc3RlZCBjcml0aWNhbCIsImJvZHkiOiJTdGlsbCBhcHBsaWVzLiJ9XQ';
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:unanchored=${payload} -->\n## Ollama review\n`;
+      const files = Array.from({ length: 3 }, (_, index) => ({
+        filename: `file-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+      }));
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [0, 1, 2].map((index) => ({
+          id: 10 + index,
+          body: '<!-- ollama-review-action:inline severity=major -->old finding',
+          path: `file-${index}.ts`,
+          user: { login: 'bot' },
+        })),
+      };
+      let calls = 0;
+      const chat: Deps['chat'] = async () => {
+        calls += 1;
+        return {
+          content: JSON.stringify({ summary: 'Chunk summary.', findings: [] }),
+          usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+        };
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            chat,
+            loadConfig: () =>
+              config({
+                maxDiffChars: 100,
+                maxTotalTokens: 1500,
+                failOn: 'critical',
+                failOnUnanchored: true,
+              }),
+          },
+          files,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(calls, 2);
+      assert.equal(recorded.created.filter((call) => 'issue_number' in call).length, 0);
+      assert.equal(recorded.updated.length, 1);
+      assert.equal(recorded.updated[0]?.comment_id, 42);
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      const body = String(recorded.updated[0]?.body);
+      assert.match(body, /### Not reviewed \(budget\)/);
+      assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
+      assert.match(body, /Persisted critical/);
+      assert.doesNotMatch(body, /Incremental review/);
+      assert.doesNotMatch(body, /:sha=/);
+      assert.doesNotMatch(body, /:merge-base=/);
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.equal(recorded.outputs.budget_exhausted, 'true');
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {
