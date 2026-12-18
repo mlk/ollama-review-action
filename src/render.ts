@@ -90,24 +90,30 @@ function neutralizeImagesInLine(line: string): string {
 }
 
 function neutralizeExternalImages(text: string): string {
-  // Strip <img ...> before splitting so newlines inside the tag cannot hide it.
-  const stripped = text.replace(/<img\b[\s\S]*?>/gi, '[image removed]');
-  const lines = stripped.split('\n');
+  const lines = text.split('\n');
   let fence: string | undefined;
+  let buffer: string[] = [];
   const output: string[] = [];
+  const flush = (): void => {
+    if (buffer.length === 0) {
+      return;
+    }
+    const segment = buffer.join('\n').replace(/<img\b[\s\S]*?>/gi, '[image removed]');
+    for (const line of segment.split('\n')) {
+      output.push(neutralizeImagesInLine(line));
+    }
+    buffer = [];
+  };
   for (const line of lines) {
     if (!fence) {
       const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (open?.[1]) {
-        if (open[1][0] === '`' && (open[2] ?? '').includes('`')) {
-          output.push(neutralizeImagesInLine(line));
-          continue;
-        }
+      if (open?.[1] && !(open[1][0] === '`' && (open[2] ?? '').includes('`'))) {
+        flush();
         fence = open[1];
         output.push(line);
         continue;
       }
-      output.push(neutralizeImagesInLine(line));
+      buffer.push(line);
       continue;
     }
     output.push(line);
@@ -116,21 +122,44 @@ function neutralizeExternalImages(text: string): string {
       fence = undefined;
     }
   }
+  flush();
   return output.join('\n');
+}
+
+function escapeUnclosedHtmlComments(text: string): string {
+  let result = '';
+  let index = 0;
+  while (index < text.length) {
+    const open = text.indexOf('<!--', index);
+    if (open === -1) {
+      result += text.slice(index);
+      break;
+    }
+    const close = text.indexOf('-->', open + 4);
+    if (close === -1) {
+      result += `${text.slice(index, open)}&lt;!--`;
+      index = open + 4;
+    } else {
+      result += text.slice(index, close + 3);
+      index = close + 3;
+    }
+  }
+  return result;
 }
 
 /** Sanitises model-generated text before it is embedded in markdown comments. */
 function sanitizeModelText(text: string): string {
-  return neutralizeExternalImages(stripActionMarkers(text));
+  return neutralizeExternalImages(escapeUnclosedHtmlComments(stripActionMarkers(text)));
 }
 
 export function renderFindingBody(finding: Finding): string {
   const parts: string[] = [];
+  const severity = isSeverity(finding.severity) ? finding.severity : 'minor';
   const title = sanitizeModelText(finding.title);
   const bodyText = sanitizeModelText(finding.body);
-  const suggestion = finding.suggestion ? sanitizeModelText(finding.suggestion) : undefined;
+  const suggestion = finding.suggestion ? stripActionMarkers(finding.suggestion) : undefined;
 
-  parts.push(`**${severityEmoji(finding.severity)} \`${finding.severity}\` - ${title}**`);
+  parts.push(`**${severityEmoji(severity)} \`${severity}\` - ${title}**`);
   parts.push('');
 
   if (bodyText) {
@@ -139,7 +168,7 @@ export function renderFindingBody(finding: Finding): string {
   }
 
   if (suggestion) {
-    const renderedFinding = { ...finding, suggestion };
+    const renderedFinding = { ...finding, severity, suggestion };
     if (isValidSuggestion(renderedFinding)) {
       parts.push('Model-generated suggestion (review before applying):');
       parts.push('');
@@ -158,7 +187,7 @@ export function renderFindingBody(finding: Finding): string {
 
   parts.push('<sub>Model-generated finding - verify against the diff before acting.</sub>');
   parts.push('');
-  parts.push(`${MARKER_INLINE} severity=${finding.severity} -->`);
+  parts.push(`${MARKER_INLINE} severity=${severity} -->`);
 
   return parts.join('\n').trimEnd();
 }
