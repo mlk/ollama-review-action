@@ -592,8 +592,7 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 1);
-      const summary = recorded.created.find((call) => 'issue_number' in call);
-      assert.ok(summary, 'expected the draft to be reviewed and posted');
+      assert.equal(recorded.created.length, 2);
     });
 
     it('reviews non-draft pull requests when review_drafts is enabled', async () => {
