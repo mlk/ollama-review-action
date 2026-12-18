@@ -197,8 +197,9 @@ so write rules the same way you want code and README claims written:
   standing rules, and unavoidable temporary caveats name their removal step (release step 2, the
   pins PR).
 - If a new convention creates an immediate requirement for the repository (for example a README
-  note about behavior missing from the currently pinned release), satisfy it in the same PR or
-  open a follow-up issue; do not leave the convention born unmet.
+  note about behavior missing from the currently pinned release), satisfy it in the same PR; if
+  that is genuinely not possible, open a follow-up issue, link it from the PR description, and
+  name the PR that will resolve it. Do not leave the convention born unmet and untracked.
 
 ## Commands
 

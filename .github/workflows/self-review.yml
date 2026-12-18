@@ -26,6 +26,8 @@ jobs:
       - uses: mlk/ollama-review-action@637b8047b5f317fe1576941dc98ee5475414c5f7 # v1
         with:
           model: glm-5.3
+          # Sized so AGENTS.md and README.md reach the reviewer context untruncated;
+          # raise it if either grows past the limit.
           context_max_chars: 20000
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
