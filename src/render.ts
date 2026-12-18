@@ -96,11 +96,22 @@ function findCodeSpanRanges(line: string): Array<[number, number]> {
   return ranges;
 }
 
+function escapeMarkdownLabel(text: string): string {
+  return text.replace(/[\\![\]]/g, '\\$&');
+}
+
 function escapeTrailingBangBeforeLink(result: string): string {
-  if (result.endsWith('!') && !result.endsWith('\\!')) {
-    return `${result.slice(0, -1)}\\!`;
+  if (!result.endsWith('!')) {
+    return result;
   }
-  return result;
+  let slashes = 0;
+  for (let at = result.length - 2; at >= 0 && result[at] === '\\'; at -= 1) {
+    slashes += 1;
+  }
+  if (slashes % 2 === 1) {
+    return result;
+  }
+  return `${result.slice(0, -1)}\\!`;
 }
 
 function neutralizeImagesInLine(line: string): string {
@@ -109,6 +120,9 @@ function neutralizeImagesInLine(line: string): string {
   let result = '';
   let index = 0;
   while (index < line.length) {
+    while (rangeIndex < ranges.length && ranges[rangeIndex]![1] <= index) {
+      rangeIndex += 1;
+    }
     const range = ranges[rangeIndex];
     if (range && index === range[0]) {
       result += line.slice(range[0], range[1]);
@@ -119,7 +133,7 @@ function neutralizeImagesInLine(line: string): string {
     if (line[index] === '!' && line[index + 1] === '[') {
       const inline = /^!\[([^\]]*)\]\(([^)\n]+)\)/.exec(line.slice(index));
       if (inline) {
-        const alt = inline[1] ? `image: ${inline[1]}` : 'image';
+        const alt = inline[1] ? `image: ${escapeMarkdownLabel(inline[1])}` : 'image';
         result = escapeTrailingBangBeforeLink(result);
         result += `[${alt}](${inline[2]})`;
         index += inline[0].length;
@@ -127,9 +141,9 @@ function neutralizeImagesInLine(line: string): string {
       }
       const reference = /^!\[([^\]]*)\]\[([^\]]*)\]/.exec(line.slice(index));
       if (reference) {
-        const alt = reference[1] ? `image: ${reference[1]}` : 'image';
+        const alt = reference[1] ? `image: ${escapeMarkdownLabel(reference[1])}` : 'image';
         result = escapeTrailingBangBeforeLink(result);
-        result += `[${alt}][${reference[2]}]`;
+        result += `[${alt}][${escapeMarkdownLabel(reference[2] ?? '')}]`;
         index += reference[0].length;
         continue;
       }
@@ -154,10 +168,9 @@ function neutralizeExternalImages(text: string): string {
     if (buffer.length === 0) {
       return;
     }
-    const segment = escapeUnclosedHtmlComments(buffer.join('\n')).replace(
-      /<img\b[\s\S]*?>/gi,
-      '[image removed]',
-    );
+    const segment = escapeUnclosedHtmlComments(buffer.join('\n'))
+      .replace(/<img\b[\s\S]*?>/gi, '[image removed]')
+      .replace(/<img\b/gi, '&lt;img');
     for (const line of segment.split('\n')) {
       output.push(neutralizeImagesInLine(line));
     }
@@ -182,6 +195,9 @@ function neutralizeExternalImages(text: string): string {
     }
   }
   flush();
+  if (fence !== undefined) {
+    output.push(fence);
+  }
   return output.join('\n');
 }
 
@@ -241,6 +257,8 @@ function sanitizeModelText(text: string): string {
 }
 
 function codeFenceFor(content: string, language: string): string[] {
+  // CommonMark accepts longer backtick fences with the same info string; a
+  // fence longer than any run in the content cannot be closed early by it.
   const runs = content.match(/`+/g) ?? [];
   const fence = '`'.repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
   return [`${fence}${language}`, content.replace(/\n$/, ''), fence];
@@ -270,7 +288,7 @@ export function renderFindingBody(finding: Finding): string {
     } else {
       parts.push('Suggested change: model-generated; review before applying.');
       parts.push('');
-      parts.push(...codeFenceFor(suggestion, ''));
+      parts.push(...codeFenceFor(suggestion, 'text'));
     }
     parts.push('');
   }

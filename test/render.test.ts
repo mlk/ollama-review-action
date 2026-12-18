@@ -69,7 +69,7 @@ describe('renderFindingBody', () => {
     const body = renderFindingBody(finding({ suggestion: 'a\nb' }));
 
     assert.match(body, /Suggested change:/);
-    assert.match(body, /```\na\nb\n```/);
+    assert.match(body, /```text\na\nb\n```/);
     assert.doesNotMatch(body, /```suggest/);
   });
 
@@ -249,6 +249,58 @@ describe('renderFindingBody', () => {
 
     assert.match(body, /use `<!--` in templates/);
     assert.doesNotMatch(body, /&lt;!--/);
+  });
+
+  it('escapes nested image markup in alt text and labels', () => {
+    const inline = renderFindingBody(
+      finding({ body: '![![a](https://evil.example/p.png)' }),
+    );
+    const reference = renderFindingBody(
+      finding({ body: '![![a][b]\n\n[b]: https://evil.example/p.png' }),
+    );
+
+    assert.match(inline, /\[image: \\!\\\[a\]\(https:\/\/evil\.example\/p\.png\)/);
+    assert.doesNotMatch(inline, /!\[a\]\(https:/);
+    assert.match(reference, /\[image:/);
+    assert.doesNotMatch(reference, /!\[a\]\[b\]/);
+  });
+
+  it('closes a dangling body fence before the suggestion block', () => {
+    const body = renderFindingBody(
+      finding({
+        body: '```html\nunclosed',
+        suggestion: 'line1\n![pixel](https://evil.example/p.png)',
+      }),
+    );
+
+    assert.match(body, /```html\nunclosed\n```\n\nSuggested change:/);
+    assert.match(body, /```text\nline1\n!\[pixel\]\(https:\/\/evil\.example\/p\.png\)\n```/);
+  });
+
+  it('escapes an unclosed img tag', () => {
+    const body = renderFindingBody(
+      finding({ body: '<img src="https://evil.example/p.png"' }),
+    );
+
+    assert.match(body, /&lt;img src=/);
+    assert.doesNotMatch(body, /<img/i);
+  });
+
+  it('escapes a trailing bang after an even number of backslashes', () => {
+    const body = renderFindingBody(
+      finding({ body: '\\!![pixel](https://evil.example/p.png)' }),
+    );
+
+    assert.match(body, /\[image: pixel\]\(https:\/\/evil\.example\/p\.png\)/);
+    assert.doesNotMatch(body, /(?:^|[^\\])(?:\\\\)*!\[image: pixel\]/);
+  });
+
+  it('advances code-span ranges consumed by an image URL', () => {
+    const body = renderFindingBody(
+      finding({ body: '![a](x`y`z) `keep ![b](u)`' }),
+    );
+
+    assert.match(body, /`keep !\[b\]\(u\)`/);
   });
 
   it('round-trips the severity through the marker', () => {
