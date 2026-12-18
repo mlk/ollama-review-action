@@ -57,7 +57,7 @@ The details in that snippet are worth keeping:
 | Line | Why |
 | --- | --- |
 | `permissions` | The action only needs to read the repo and write to the pull request. Anything broader is a risk if the action is ever compromised. |
-| `if` | Skips pull requests from forks (secrets are withheld there, so the action would fail with no API key). Drafts are skipped by the action itself via `review_drafts` (default `false`), so a workflow-level `github.event.pull_request.draft == false` condition still works but is redundant when `review_drafts` is false; remove it and set `review_drafts: true` to review drafts. See [Pull requests from forks](#pull-requests-from-forks) to review fork PRs too. |
+| `if` | Skips pull requests from forks (secrets are withheld there, so the action would fail with no API key). Drafts are skipped by the action itself via `review_drafts` (default `false`), so a workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when `review_drafts` is false, but keeping it also avoids starting a runner on every push to a draft (a runner with base-repo secrets under `pull_request_target`); remove it only together with `review_drafts: true` to review drafts. See [Pull requests from forks](#pull-requests-from-forks) to review fork PRs too. |
 | `concurrency` | `synchronize` fires on every push. Without a group, rapid pushes start overlapping runs that post reviews on top of each other. `cancel-in-progress` keeps only the newest one. |
 | `timeout-minutes` | The runner default is 6 hours. A stuck model call should fail in minutes, not hold a runner. |
 | Commit SHA pin | See below. |
@@ -90,7 +90,7 @@ jobs:
     if: github.event.pull_request.draft == false
 ```
 
-This is safe here because the action never checks out or executes code from the pull request. It only reads the diff through the API. Note that `pull_request_target` runs with the secrets of the base repository, so treat it as you would any other workflow that holds your API key. The `if: github.event.pull_request.draft == false` line is optional: the action skips drafts by default via `review_drafts: false`.
+This is safe here because the action never checks out or executes code from the pull request. It only reads the diff through the API. Note that `pull_request_target` runs with the secrets of the base repository, so treat it as you would any other workflow that holds your API key. The `if: github.event.pull_request.draft == false` line is optional for model spend since the action skips drafts by default via `review_drafts: false`, but keeping it avoids starting a runner with base-repository secrets on every draft push.
 
 ### Before you trust it with a secret
 
@@ -116,7 +116,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `fail_on` | `none` | Fail the job when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
 | `incremental` | `true` | On pushes to an already-reviewed pull request, only re-review the files that changed since the last review. Set to `false` to always review the full diff. |
-| `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant when this is `false`; remove it and set `review_drafts: true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
+| `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when this is `false`, but keeping it also avoids starting a runner on every draft push; remove it only together with setting this to `true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
 
 ## The Ollama host and TLS
 

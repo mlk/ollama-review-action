@@ -86,8 +86,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
-  deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
-
   const pullRequest = await getPullRequestContext(octokit);
   deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
 
@@ -98,6 +96,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     applyFailGate([]);
     return;
   }
+
+  deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
 
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {
