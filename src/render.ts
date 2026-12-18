@@ -55,7 +55,25 @@ function neutralizeImagesInLine(line: string): string {
         ticks += 1;
       }
       const fence = '`'.repeat(ticks);
-      const close = line.indexOf(fence, index + ticks);
+      // CommonMark closes a code span only with an equal-length backtick run;
+      // a longer run is literal text and its content still renders as markdown.
+      let close = -1;
+      let search = index + ticks;
+      for (;;) {
+        const candidate = line.indexOf(fence, search);
+        if (candidate === -1) {
+          break;
+        }
+        let end = candidate;
+        while (line[end] === '`') {
+          end += 1;
+        }
+        if (end - candidate === ticks) {
+          close = candidate;
+          break;
+        }
+        search = end;
+      }
       if (close !== -1) {
         result += line.slice(index, close + ticks);
         index = close + ticks;
@@ -98,7 +116,10 @@ function neutralizeExternalImages(text: string): string {
     if (buffer.length === 0) {
       return;
     }
-    const segment = buffer.join('\n').replace(/<img\b[\s\S]*?>/gi, '[image removed]');
+    const segment = escapeUnclosedHtmlComments(buffer.join('\n')).replace(
+      /<img\b[\s\S]*?>/gi,
+      '[image removed]',
+    );
     for (const line of segment.split('\n')) {
       output.push(neutralizeImagesInLine(line));
     }
@@ -149,7 +170,13 @@ function escapeUnclosedHtmlComments(text: string): string {
 
 /** Sanitises model-generated text before it is embedded in markdown comments. */
 function sanitizeModelText(text: string): string {
-  return neutralizeExternalImages(escapeUnclosedHtmlComments(stripActionMarkers(text)));
+  return neutralizeExternalImages(stripActionMarkers(text));
+}
+
+function codeFenceFor(content: string, language: string): string[] {
+  const runs = content.match(/`+/g) ?? [];
+  const fence = '`'.repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
+  return [`${fence}${language}`, content.replace(/\n$/, ''), fence];
 }
 
 export function renderFindingBody(finding: Finding): string {
@@ -172,15 +199,11 @@ export function renderFindingBody(finding: Finding): string {
     if (isValidSuggestion(renderedFinding)) {
       parts.push('Model-generated suggestion (review before applying):');
       parts.push('');
-      parts.push('```suggest');
-      parts.push(suggestion.replace(/\n$/, ''));
-      parts.push('```');
+      parts.push(...codeFenceFor(suggestion, 'suggest'));
     } else {
       parts.push('Suggested change: model-generated; review before applying.');
       parts.push('');
-      parts.push('```');
-      parts.push(suggestion.replace(/\n$/, ''));
-      parts.push('```');
+      parts.push(...codeFenceFor(suggestion, ''));
     }
     parts.push('');
   }
@@ -401,11 +424,12 @@ export function renderSummaryBody(
     lines.push('### Other observations');
     lines.push('');
     for (const finding of preparedUnanchored.findings) {
+      const severity = isSeverity(finding.severity) ? finding.severity : 'minor';
       const title = sanitizeModelText(finding.title);
       const body = sanitizeModelText(finding.body);
       const path = sanitizeModelText(finding.path);
       lines.push(
-        `- **\`${finding.severity}\`** ${title} - \`${path}\` (line ${finding.line})`,
+        `- **\`${severity}\`** ${title} - \`${path}\` (line ${finding.line})`,
       );
       if (body) {
         lines.push(`  ${body.replace(/\n+/g, ' ')}`);

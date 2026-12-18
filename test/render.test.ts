@@ -195,6 +195,37 @@ describe('renderFindingBody', () => {
     assert.match(body, /<!-- ollama-review-action:inline severity=minor -->$/);
   });
 
+  it('only closes inline code spans on equal-length backtick runs', () => {
+    const body = renderFindingBody(
+      finding({ body: '`![track](https://evil.example/p.png)``' }),
+    );
+
+    assert.doesNotMatch(body, /`!\[track\]/);
+    assert.match(body, /\[image: track\]\(https:\/\/evil\.example\/p\.png\)/);
+  });
+
+  it('uses a fence longer than any backtick run in a suggestion', () => {
+    const body = renderFindingBody(
+      finding({
+        line: 10,
+        end_line: 12,
+        suggestion: 'line1\n```\n![pixel](https://evil.example/p.png)',
+      }),
+    );
+
+    assert.match(body, /````suggest\nline1\n```\n!\[pixel\]\(https:\/\/evil\.example\/p\.png\)\n````/);
+  });
+
+  it('preserves unclosed HTML comments inside fenced code but escapes them in prose', () => {
+    const fenced = renderFindingBody(
+      finding({ body: '```html\n<!-- template\n```' }),
+    );
+    const prose = renderFindingBody(finding({ body: '<!-- unclosed prose' }));
+
+    assert.match(fenced, /<!-- template/);
+    assert.match(prose, /&lt;!-- unclosed prose/);
+  });
+
   it('round-trips the severity through the marker', () => {
     const body = renderFindingBody(finding({ severity: 'blocker' }));
     assert.equal(parseInlineSeverity(body), 'blocker');
@@ -427,6 +458,15 @@ describe('renderSummaryBody sanitisation', () => {
     assert.match(body, /\[image: track\]\(https:\/\/evil\.example\/t\.png\)/);
     assert.match(body, /\[image: body img\]\(https:\/\/evil\.example\/b\.png\)/);
     assert.equal((body.match(/<!-- ollama-review-action:summary/g) ?? []).length, 1);
+  });
+
+  it('clamps unexpected unanchored severities before rendering', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [
+      finding({ severity: 'minor` <!-- ollama-review-action:summary x -->' as never }),
+    ]);
+
+    assert.match(body, /- \*\*`minor`\*\*/);
+    assert.doesNotMatch(body, /`minor` <!--/);
   });
 });
 
