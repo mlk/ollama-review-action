@@ -179,7 +179,7 @@ Add these steps to the workflow from [Setup](#setup), keeping its `if`, `concurr
           '
 ```
 
-This gate sees anchored findings from the current run plus unanchored findings, which persist across incremental runs until their file is re-reviewed or a full review replaces them. Anchored findings on files that were not re-reviewed are not included - set `incremental: false` if the gate must see every finding on the pull request.
+This gate sees anchored findings from the current run plus unanchored findings, which persist across incremental runs until their file is re-reviewed or a full review replaces them. Anchored findings on files that were not re-reviewed are not included, and files skipped from review entirely (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries at all - set `incremental: false` and also fail on `budget_exhausted` if the gate must see every finding on the pull request.
 
 
 ## Blocking a pull request

@@ -36078,10 +36078,9 @@ function serializeFindingsJson(findings, warn) {
         return JSON.stringify(entries.filter((entry) => kept.has(entry)));
     }
     const remaining = entries.find((entry) => kept.has(entry));
-    if (!remaining) {
-        return '[]';
-    }
-    const truncated = truncateFindingToFit(remaining, MAX_FINDINGS_JSON_BYTES - 2);
+    const truncated = remaining
+        ? truncateFindingToFit(remaining, MAX_FINDINGS_JSON_BYTES - 2)
+        : undefined;
     return truncated ? JSON.stringify([truncated]) : '[]';
 }
 async function run(deps = exports.defaultDeps) {
@@ -36106,11 +36105,8 @@ async function run(deps = exports.defaultDeps) {
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
     if (pullRequest.draft && !config.reviewDrafts) {
         deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
+        setNeutralOutputs();
         deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-        deps.setOutput('findings_count', 0);
-        deps.setOutput('comment_id', '');
-        deps.setOutput('budget_exhausted', 'false');
-        deps.setOutput('findings_json', '[]');
         applyFailGate([]);
         return;
     }
