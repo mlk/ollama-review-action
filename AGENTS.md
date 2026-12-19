@@ -147,8 +147,8 @@ before pushing:
   restructuring tracked in issue #45, complete the README per-path output scopes there -
   including `findings_json`'s draft/skip, unreadable-persisted-state, early-exit (no changed
   files, nothing reviewable, no reviewable file changed), and `post_review: false` filter
-  scopes, the `failed` no-op/early-exit re-evaluation scope (a no-op with carried findings
-  above `fail_on` sets `failed=true`), and the remaining outputs - and remove this pending
+  scopes, the `failed` no-op/early-exit re-evaluation scope (a no-op with carried findings at
+  or above `fail_on` sets `failed=true`), and the remaining outputs - and remove this pending
   note in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
   stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
@@ -169,10 +169,11 @@ before pushing:
   `comment_id=''`, `failed=false`, `budget_exhausted=false`, `findings_json='[]'`), and its
   tests must pin the full outputs object. Exception: the no-op and early-exit paths that
   re-evaluate `fail_on` against carried findings re-emit the active carried state in
-  `findings_json` and set `failed` from that re-evaluation instead of the neutral `false` -
-  carried inline findings reconstructed from posted comments plus persisted unanchored
-  findings from the summary marker - so a downstream gate still sees them on reopen or
-  re-run. Those paths are:
+  `findings_json`, set `failed` from that re-evaluation instead of the neutral `false`, and -
+  only on a draft skip - keep the draft-skip message in `summary` instead of the neutral `''`.
+  Carried state consists of carried inline findings reconstructed from posted comments plus
+  persisted unanchored findings from the summary marker, so a downstream gate still sees it on
+  reopen or re-run. Those paths are:
   - a no-op: the recorded head and merge base are both unchanged;
   - no changed files in the pull request;
   - nothing reviewable left after skipping: every changed file was missing a patch, deleted,

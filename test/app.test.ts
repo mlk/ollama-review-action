@@ -2011,6 +2011,9 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.created.length, 0);
+      assert.equal(recorded.updated.length, 0);
+      assert.equal(recorded.deleted.length, 0);
       assert.deepEqual(recorded.outputs, {
         summary: 'Skipped: pull request is a draft (review_drafts is false).',
         findings_count: 0,
