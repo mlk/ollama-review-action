@@ -61,6 +61,7 @@ function config(overrides: Partial<Config> = {}): Config {
     model: 'glm-5.3',
     apiKey: 'key',
     host: 'https://ollama.com',
+    ollamaTimeoutMs: 180000,
     token: 'token',
     extraPrompt: '',
     maxDiffChars: 60000,
@@ -1183,6 +1184,43 @@ describe('run', () => {
 
     assert.equal(seen.model, 'kimi-k3.1-pro');
     assert.equal(seen.temperature, 0.7);
+  });
+
+  it('passes the configured Ollama request timeout to review and verify calls', async () => {
+    const seen: Array<number | undefined> = [];
+    const chat: Deps['chat'] = async (options, messages) => {
+      seen.push(options.timeoutMs);
+      if ((messages[1]?.content ?? '').includes('Proposed findings:')) {
+        return { content: JSON.stringify({ kept: [1] }) };
+      }
+      return {
+        content: JSON.stringify({
+          summary: 'Looks fine.',
+          findings: [
+            {
+              path: 'src/app.ts',
+              line: 2,
+              severity: 'major',
+              title: 'Issue',
+              body: 'Body',
+            },
+          ],
+        }),
+      };
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat,
+          loadConfig: () => config({ ollamaTimeoutMs: 360000, verify: true }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(seen, [360000, 360000]);
   });
 
   it('passes the reasoning effort when configured', async () => {

@@ -442,6 +442,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         apiKey: config.apiKey,
         model: config.model,
         temperature: config.temperature,
+        timeoutMs: config.ollamaTimeoutMs,
         ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
       },
       [
@@ -471,6 +472,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
               apiKey: config.apiKey,
               model: config.model,
               temperature: 0,
+              timeoutMs: config.ollamaTimeoutMs,
               ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
             },
             [

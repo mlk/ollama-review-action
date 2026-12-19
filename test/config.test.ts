@@ -7,6 +7,7 @@ const ENV_KEYS = [
   'INPUT_MODEL',
   'INPUT_OLLAMA_API_KEY',
   'INPUT_OLLAMA_HOST',
+  'INPUT_OLLAMA_TIMEOUT_MS',
   'INPUT_GITHUB-TOKEN',
   'INPUT_PROMPT',
   'INPUT_MAX_DIFF_CHARS',
@@ -98,6 +99,14 @@ describe('loadConfig', () => {
   it('defaults the host to the Ollama cloud API', () => {
     baseEnv();
     assert.equal(loadConfig().host, 'https://ollama.com');
+  });
+
+  it('parses ollama_timeout_ms and rejects invalid values', () => {
+    baseEnv();
+    process.env.INPUT_OLLAMA_TIMEOUT_MS = '360000';
+    assert.equal(loadConfig().ollamaTimeoutMs, 360000);
+    process.env.INPUT_OLLAMA_TIMEOUT_MS = '0';
+    assert.throws(() => loadConfig(), /Input "ollama_timeout_ms" must be a positive number/);
   });
 
   it('strips trailing slashes from the host', () => {

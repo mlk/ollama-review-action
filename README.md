@@ -102,6 +102,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `model` | _required_ | Ollama Cloud model id, e.g. `glm-5.3`. There is deliberately no default - pick the one that fits your budget and latency needs. |
 | `ollama_api_key` | `OLLAMA_API_KEY` env | Ollama API key. Prefer passing it as an environment variable from a secret. |
 | `ollama_host` | `https://ollama.com` | Base URL of the Ollama API. Must use `https://`. Plain `http://` is only accepted for loopback addresses (`localhost`, `127.0.0.0/8`, `[::1]`) for local development; anything else is rejected when the action starts. The Ollama API key is never sent to a different origin - see "The Ollama host and TLS" below. |
+| `ollama_timeout_ms` | `180000` | Timeout in milliseconds for each Ollama API request (review and verify). The default is 3 minutes. |
 | `github-token` | `${{ github.token }}` | Token used to read the PR and post the review. The workflow token is picked up automatically - you only need to override this to use a PAT. |
 | `profile` | `default` | Named review profile that focuses the system prompt: `default`, `security`, `performance` or `maintainability`. See "Review profiles" below. |
 | `prompt` | - | Extra review instructions appended on top of the profile-selected system prompt. |
@@ -242,7 +243,7 @@ Note that the action only runs on pull request events. A base-only change (a bas
 
 **The review has no inline comments** - GitHub omits the patch for very large diffs, and only lines that appear in the diff can be commented on. Those files are skipped and listed in the job log. Raise `max_diff_chars` or lower `max_files` to focus the review.
 
-**Timeouts on large pull requests** - the default timeout is 3 minutes per request. Split the work by lowering `max_diff_chars`, or use a faster model.
+**Timeouts on large pull requests** - the default request timeout is 3 minutes (`ollama_timeout_ms: 180000`). Raise `ollama_timeout_ms`, split the work by lowering `max_diff_chars`, or use a faster model.
 
 ## Development
 
