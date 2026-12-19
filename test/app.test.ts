@@ -865,6 +865,21 @@ describe('run', () => {
       body: 'x'.repeat(12000),
     }));
 
+  it('excludes verify-dropped findings from findings_json and matches findings_count', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [1] });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_count, 1);
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [keepFinding]);
+  });
+
   it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
     const findings = manyFindings();
 
@@ -2908,6 +2923,44 @@ describe('run', () => {
         },
       ]);
       assert.ok(!recorded.deleted.some((call) => call.comment_id === 77));
+    });
+
+    it('preserves end_line for carried multi-line inline comments', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F7E1} `major` - Range carried**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/other.ts',
+            start_line: 3,
+            line: 5,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          { ...noFindings, loadConfig: () => config({ postReview: false }) },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/other.ts',
+          line: 3,
+          end_line: 5,
+          severity: 'major',
+          title: 'Range carried',
+          body: 'Still applies.',
+        },
+      ]);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {
