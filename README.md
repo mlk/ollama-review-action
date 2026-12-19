@@ -164,7 +164,7 @@ jobs:
 
       - name: Block critical findings in payments
         env:
-          FINDINGS_JSON: ${{ steps.review.outputs.findings_json }}
+          FINDINGS_JSON: ${{ steps.review.outputs.findings_json || '[]' }}
         run: |
           node -e '
             const findings = JSON.parse(process.env.FINDINGS_JSON);

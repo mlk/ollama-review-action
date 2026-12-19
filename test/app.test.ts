@@ -809,6 +809,78 @@ describe('run', () => {
     assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
+  it('truncates a single oversized finding body instead of dropping it from findings_json', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body: 'x'.repeat(1_100_000),
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 1_000_000);
+    const parsed = JSON.parse(raw) as Array<{ severity: string; title: string; body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.severity, 'blocker');
+    assert.equal(parsed[0]?.title, 'Huge finding');
+    assert.ok((parsed[0]?.body.length ?? 0) < finding.body.length);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('keeps a huge blocker truncated when smaller lower-severity findings would fit', async () => {
+    const findings = [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'Huge blocker',
+        body: 'x'.repeat(1_100_000),
+      },
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Small nit',
+        body: 'small',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Findings.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const parsed = JSON.parse(String(recorded.outputs.findings_json)) as Array<{
+      severity: string;
+      body: string;
+    }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.severity, 'blocker');
+    assert.ok(parsed[0]?.body.length && parsed[0].body.length < findings[0]!.body.length);
+  });
+
   it('writes the job summary', async () => {
     await run(deps(recorded, {}, oneFile));
     assert.equal(recorded.summaries.length, 1);

@@ -36022,46 +36022,67 @@ function toJsonFinding(finding) {
         body: finding.body,
     };
 }
+function truncateFindingToFit(entry, maxBytes) {
+    const encodedBytes = (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+    if (encodedBytes(entry) <= maxBytes) {
+        return entry;
+    }
+    const withoutBody = { ...entry, body: '' };
+    if (encodedBytes(withoutBody) > maxBytes) {
+        return undefined;
+    }
+    let low = 0;
+    let high = entry.body.length;
+    let bestBody = '';
+    while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const candidate = { ...withoutBody, body: entry.body.slice(0, middle) };
+        if (encodedBytes(candidate) <= maxBytes) {
+            bestBody = candidate.body;
+            low = middle + 1;
+        }
+        else {
+            high = middle - 1;
+        }
+    }
+    return { ...withoutBody, body: bestBody };
+}
 function serializeFindingsJson(findings, warn) {
     const entries = findings.map(toJsonFinding);
-    const full = JSON.stringify(entries);
-    if (Buffer.byteLength(full, 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
-        return full;
+    const sizes = new Map();
+    let total = 2;
+    for (const entry of entries) {
+        const size = Buffer.byteLength(JSON.stringify(entry), 'utf8');
+        sizes.set(entry, size);
+        total += size;
+    }
+    if (entries.length > 1) {
+        total += entries.length - 1;
+    }
+    if (total <= MAX_FINDINGS_JSON_BYTES) {
+        return JSON.stringify(entries);
     }
     warn(`findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming lowest-severity findings to fit.`);
-    const ranked = entries
-        .map((entry, index) => ({ entry, index }))
-        .sort((left, right) => types_1.SEVERITIES.indexOf(right.entry.severity) - types_1.SEVERITIES.indexOf(left.entry.severity) ||
-        left.index - right.index)
-        .map((item) => item.entry);
-    const selected = new Set();
-    for (const entry of ranked) {
-        const candidate = [...selected, entry];
-        if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
-            selected.add(entry);
+    const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
+    const removalOrder = [...entries].sort((left, right) => types_1.SEVERITIES.indexOf(left.severity) - types_1.SEVERITIES.indexOf(right.severity) ||
+        (indexByEntry.get(right) ?? 0) - (indexByEntry.get(left) ?? 0));
+    const kept = new Set(entries);
+    for (const candidate of removalOrder) {
+        if (total <= MAX_FINDINGS_JSON_BYTES || kept.size <= 1) {
+            break;
         }
+        kept.delete(candidate);
+        total -= (sizes.get(candidate) ?? 0) + 1;
     }
-    if (selected.size === 0 && ranked.length > 0) {
-        const top = ranked[0];
-        if (Buffer.byteLength(JSON.stringify([{ ...top, body: '' }]), 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
-            let low = 0;
-            let high = top.body.length;
-            let best = '';
-            while (low <= high) {
-                const middle = Math.floor((low + high) / 2);
-                const candidate = { ...top, body: top.body.slice(0, middle) };
-                if (Buffer.byteLength(JSON.stringify([candidate]), 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
-                    best = candidate.body;
-                    low = middle + 1;
-                }
-                else {
-                    high = middle - 1;
-                }
-            }
-            selected.add({ ...top, body: best });
-        }
+    if (total <= MAX_FINDINGS_JSON_BYTES) {
+        return JSON.stringify(entries.filter((entry) => kept.has(entry)));
     }
-    return JSON.stringify(entries.filter((entry) => selected.has(entry)));
+    const remaining = entries.find((entry) => kept.has(entry));
+    if (!remaining) {
+        return '[]';
+    }
+    const truncated = truncateFindingToFit(remaining, MAX_FINDINGS_JSON_BYTES - 2);
+    return truncated ? JSON.stringify([truncated]) : '[]';
 }
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
