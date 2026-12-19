@@ -204,7 +204,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review posts first; the job fails if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips re-evaluate the gate against carried findings and re-emit them in `findings_json`. Keep `ready_for_review` in every trigger whose PRs can turn ready: without it (and no later push), a draft-push workflow (no job-level `draft == false` guard) leaves the skip run as the head SHA's status check with no ready-state review; with the guard, the check stays unsatisfied until a run. Combine with a required status check to block merges.
+The review posts first; the job fails if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips re-evaluate carried findings and re-emit them in `findings_json`. Keep `ready_for_review` in every trigger whose PRs can turn ready: without it (or a later push), a draft-push run stays as the head SHA's status check with no ready-state review, and with a job-level `draft == false` guard the skipped job still satisfies the required check - only `ready_for_review` prevents this either way. Combine with a required status check to block merges.
 
 ## Review profiles
 
