@@ -963,6 +963,38 @@ describe('run', () => {
     assert.ok((parsed[0]?.body.length ?? 0) < body.length);
   });
 
+  it('recovers from a binary-search undershoot inside a surrogate pair', async () => {
+    const emoji = '\u{1f600}';
+    const prefix = 'x'.repeat(99910);
+    const body = `${prefix}${emoji}${'y'.repeat(100)}`;
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body,
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.body, `${prefix}${emoji}`);
+  });
+
   it('keeps a huge blocker truncated when smaller lower-severity findings would fit', async () => {
     const findings = [
       {
