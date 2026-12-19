@@ -6,7 +6,7 @@ import { chunkDiffs, oversizedDiffPaths, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
   compareCommitsSince,
-  fetchCarriedInlineSeverities,
+  fetchCarriedInlineFindings,
   fetchChangedFiles,
   fetchContextFiles,
   fetchMergeBase,
@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseKeptIndices, parseReview } from './parse';
 import { buildUserPrompt, buildVerifyPrompt, systemPromptFor, VERIFY_SYSTEM_PROMPT } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, unlistedSkippedCount } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, sanitizeModelText, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
 
@@ -112,6 +112,137 @@ function describeFailSources(sources: FailSource[]): string {
   } findings`;
 }
 
+const MAX_FINDINGS_JSON_BYTES = 100_000;
+
+interface JsonFinding {
+  path: string;
+  line: number;
+  end_line?: number;
+  severity: Severity;
+  title: string;
+  body: string;
+}
+
+function toJsonFinding(finding: Finding): JsonFinding {
+  return {
+    path: sanitizeModelText(finding.path),
+    line: finding.line,
+    ...(finding.end_line !== undefined ? { end_line: finding.end_line } : {}),
+    severity: finding.severity,
+    title: sanitizeModelText(finding.title),
+    body: sanitizeModelText(finding.body),
+  };
+}
+
+function truncateFindingToFit(entry: JsonFinding, maxBytes: number): JsonFinding | undefined {
+  const encodedBytes = (candidate: JsonFinding): number =>
+    Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+  if (encodedBytes(entry) <= maxBytes) {
+    return entry;
+  }
+  const withoutBody: JsonFinding = { ...entry, body: '' };
+  if (encodedBytes(withoutBody) > maxBytes) {
+    return undefined;
+  }
+  let low = 0;
+  let high = entry.body.length;
+  let bestBody = '';
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate: JsonFinding = { ...withoutBody, body: entry.body.slice(0, middle) };
+    if (encodedBytes(candidate) <= maxBytes) {
+      bestBody = candidate.body;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  let end = bestBody.length;
+  while (end < entry.body.length) {
+    const code = entry.body.charCodeAt(end);
+    const next = entry.body.charCodeAt(end + 1);
+    const isPair =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      next >= 0xdc00 &&
+      next <= 0xdfff;
+    const step = isPair ? 2 : 1;
+    const candidate: JsonFinding = {
+      ...withoutBody,
+      body: entry.body.slice(0, end + step),
+    };
+    if (encodedBytes(candidate) > maxBytes) {
+      break;
+    }
+    end += step;
+  }
+  return { ...withoutBody, body: entry.body.slice(0, end) };
+}
+
+function serializeFindingsJson(
+  findings: Finding[],
+  warn: (message: string) => void,
+): string {
+  const entries = findings.map(toJsonFinding);
+  const encodedBytes = (candidate: JsonFinding): number =>
+    Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+  const maxEntryBytes = MAX_FINDINGS_JSON_BYTES - 2;
+  const sizes = new Map(entries.map((entry) => [entry, encodedBytes(entry)]));
+  let total = 2;
+  for (const entry of entries) {
+    total += sizes.get(entry) ?? 0;
+  }
+  if (entries.length > 1) {
+    total += entries.length - 1;
+  }
+  if (total <= MAX_FINDINGS_JSON_BYTES) {
+    return JSON.stringify(entries);
+  }
+
+  warn(
+    `findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming findings to fit (dropping entries that cannot fit without a body and lowest-severity entries first, truncating a single oversized body if needed).`,
+  );
+  const candidates = entries.filter(
+    (entry) => encodedBytes({ ...entry, body: '' }) <= maxEntryBytes,
+  );
+  if (candidates.length === 0) {
+    return '[]';
+  }
+  let candidateTotal = 2;
+  for (const entry of candidates) {
+    candidateTotal += sizes.get(entry) ?? 0;
+  }
+  if (candidates.length > 1) {
+    candidateTotal += candidates.length - 1;
+  }
+  if (candidateTotal <= MAX_FINDINGS_JSON_BYTES) {
+    return JSON.stringify(candidates);
+  }
+
+  const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
+  const removalOrder = [...candidates].sort(
+    (left, right) =>
+      SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity) ||
+      (indexByEntry.get(right) ?? 0) - (indexByEntry.get(left) ?? 0),
+  );
+  const kept = new Set(candidates);
+  for (const candidate of removalOrder) {
+    if (candidateTotal <= MAX_FINDINGS_JSON_BYTES || kept.size <= 1) {
+      break;
+    }
+    kept.delete(candidate);
+    candidateTotal -= (sizes.get(candidate) ?? 0) + 1;
+  }
+  if (candidateTotal <= MAX_FINDINGS_JSON_BYTES) {
+    return JSON.stringify(entries.filter((entry) => kept.has(entry)));
+  }
+  const remaining = candidates.find((entry) => kept.has(entry));
+  const truncated = remaining
+    ? truncateFindingToFit(remaining, maxEntryBytes)
+    : undefined;
+  return truncated ? JSON.stringify([truncated]) : '[]';
+}
+
 export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
@@ -135,6 +266,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.setOutput('findings_count', 0);
     deps.setOutput('comment_id', '');
     deps.setOutput('budget_exhausted', 'false');
+    deps.setOutput('findings_json', '[]');
   };
 
   const pullRequest = await getPullRequestContext(octokit);
@@ -144,10 +276,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info(
       'Pull request is a draft and review_drafts is false - skipping the review.',
     );
+    setNeutralOutputs();
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-    deps.setOutput('findings_count', 0);
-    deps.setOutput('comment_id', '');
-    deps.setOutput('budget_exhausted', 'false');
     applyFailGate([]);
     return;
   }
@@ -183,8 +313,20 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         `Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`,
       );
     }
+    const carriedFindings = await fetchCarriedInlineFindings(
+      octokit,
+      pullRequest.number,
+      MARKER_INLINE,
+    );
+    deps.setOutput(
+      'findings_json',
+      serializeFindingsJson(
+        [...(previous?.unanchoredFindings ?? []), ...carriedFindings],
+        (message) => deps.warning(message),
+      ),
+    );
     const carried = failCandidates(
-      await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+      carriedFindings.map((finding) => finding.severity),
       'carried',
     );
     const unanchoredCandidates =
@@ -598,7 +740,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   // Severities of the findings that are kept on the pull request from earlier
   // runs (files not re-reviewed). The gate has to count those alongside this
   // run's findings, or a carried-over blocker would stop failing the check.
-  let carriedSeverities: Severity[] = [];
+  let carriedFindings: Finding[] = [];
   if (config.postReview) {
     summaryCommentId = String(
       await upsertSummaryComment(octokit, pullRequest.number, body, MARKER_SUMMARY),
@@ -612,15 +754,18 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       pullRequest.headSha,
       reReviewedPaths,
     );
-    carriedSeverities = result.carriedSeverities;
+    carriedFindings = result.carriedFindings;
   } else {
     deps.info('post_review is false - not posting to GitHub.');
     deps.info(body);
-    carriedSeverities = await fetchCarriedInlineSeverities(
+    const fetchedCarriedFindings = await fetchCarriedInlineFindings(
       octokit,
       pullRequest.number,
       MARKER_INLINE,
     );
+    carriedFindings = reReviewedPaths
+      ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+      : [];
   }
 
   try {
@@ -633,6 +778,13 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.setOutput('findings_count', anchored.length);
   deps.setOutput('comment_id', summaryCommentId);
   deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
+  deps.setOutput(
+    'findings_json',
+    serializeFindingsJson(
+      [...anchored, ...allUnanchored, ...carriedFindings],
+      (message) => deps.warning(message),
+    ),
+  );
 
   applyFailGate([
     ...failCandidates(
@@ -645,6 +797,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           'unanchored',
         )
       : []),
-    ...failCandidates(carriedSeverities, 'carried'),
+    ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
   ]);
 }

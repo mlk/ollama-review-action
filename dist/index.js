@@ -36011,6 +36011,110 @@ function describeFailSources(sources) {
     const sourceLabels = sources.map((source) => labels[source]);
     return `${sourceLabels.slice(0, -1).join(', ')} and ${sourceLabels[sourceLabels.length - 1]} findings`;
 }
+const MAX_FINDINGS_JSON_BYTES = 100_000;
+function toJsonFinding(finding) {
+    return {
+        path: (0, render_1.sanitizeModelText)(finding.path),
+        line: finding.line,
+        ...(finding.end_line !== undefined ? { end_line: finding.end_line } : {}),
+        severity: finding.severity,
+        title: (0, render_1.sanitizeModelText)(finding.title),
+        body: (0, render_1.sanitizeModelText)(finding.body),
+    };
+}
+function truncateFindingToFit(entry, maxBytes) {
+    const encodedBytes = (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+    if (encodedBytes(entry) <= maxBytes) {
+        return entry;
+    }
+    const withoutBody = { ...entry, body: '' };
+    if (encodedBytes(withoutBody) > maxBytes) {
+        return undefined;
+    }
+    let low = 0;
+    let high = entry.body.length;
+    let bestBody = '';
+    while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const candidate = { ...withoutBody, body: entry.body.slice(0, middle) };
+        if (encodedBytes(candidate) <= maxBytes) {
+            bestBody = candidate.body;
+            low = middle + 1;
+        }
+        else {
+            high = middle - 1;
+        }
+    }
+    let end = bestBody.length;
+    while (end < entry.body.length) {
+        const code = entry.body.charCodeAt(end);
+        const next = entry.body.charCodeAt(end + 1);
+        const isPair = code >= 0xd800 &&
+            code <= 0xdbff &&
+            next >= 0xdc00 &&
+            next <= 0xdfff;
+        const step = isPair ? 2 : 1;
+        const candidate = {
+            ...withoutBody,
+            body: entry.body.slice(0, end + step),
+        };
+        if (encodedBytes(candidate) > maxBytes) {
+            break;
+        }
+        end += step;
+    }
+    return { ...withoutBody, body: entry.body.slice(0, end) };
+}
+function serializeFindingsJson(findings, warn) {
+    const entries = findings.map(toJsonFinding);
+    const encodedBytes = (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+    const maxEntryBytes = MAX_FINDINGS_JSON_BYTES - 2;
+    const sizes = new Map(entries.map((entry) => [entry, encodedBytes(entry)]));
+    let total = 2;
+    for (const entry of entries) {
+        total += sizes.get(entry) ?? 0;
+    }
+    if (entries.length > 1) {
+        total += entries.length - 1;
+    }
+    if (total <= MAX_FINDINGS_JSON_BYTES) {
+        return JSON.stringify(entries);
+    }
+    warn(`findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming findings to fit (dropping entries that cannot fit without a body and lowest-severity entries first, truncating a single oversized body if needed).`);
+    const candidates = entries.filter((entry) => encodedBytes({ ...entry, body: '' }) <= maxEntryBytes);
+    if (candidates.length === 0) {
+        return '[]';
+    }
+    let candidateTotal = 2;
+    for (const entry of candidates) {
+        candidateTotal += sizes.get(entry) ?? 0;
+    }
+    if (candidates.length > 1) {
+        candidateTotal += candidates.length - 1;
+    }
+    if (candidateTotal <= MAX_FINDINGS_JSON_BYTES) {
+        return JSON.stringify(candidates);
+    }
+    const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
+    const removalOrder = [...candidates].sort((left, right) => types_1.SEVERITIES.indexOf(left.severity) - types_1.SEVERITIES.indexOf(right.severity) ||
+        (indexByEntry.get(right) ?? 0) - (indexByEntry.get(left) ?? 0));
+    const kept = new Set(candidates);
+    for (const candidate of removalOrder) {
+        if (candidateTotal <= MAX_FINDINGS_JSON_BYTES || kept.size <= 1) {
+            break;
+        }
+        kept.delete(candidate);
+        candidateTotal -= (sizes.get(candidate) ?? 0) + 1;
+    }
+    if (candidateTotal <= MAX_FINDINGS_JSON_BYTES) {
+        return JSON.stringify(entries.filter((entry) => kept.has(entry)));
+    }
+    const remaining = candidates.find((entry) => kept.has(entry));
+    const truncated = remaining
+        ? truncateFindingToFit(remaining, maxEntryBytes)
+        : undefined;
+    return truncated ? JSON.stringify([truncated]) : '[]';
+}
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
     const octokit = deps.getOctokit(config.token);
@@ -36027,15 +36131,14 @@ async function run(deps = exports.defaultDeps) {
         deps.setOutput('findings_count', 0);
         deps.setOutput('comment_id', '');
         deps.setOutput('budget_exhausted', 'false');
+        deps.setOutput('findings_json', '[]');
     };
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
     if (pullRequest.draft && !config.reviewDrafts) {
         deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
+        setNeutralOutputs();
         deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-        deps.setOutput('findings_count', 0);
-        deps.setOutput('comment_id', '');
-        deps.setOutput('budget_exhausted', 'false');
         applyFailGate([]);
         return;
     }
@@ -36065,7 +36168,9 @@ async function run(deps = exports.defaultDeps) {
         if (previousError) {
             deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
         }
-        const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
+        const carriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        deps.setOutput('findings_json', serializeFindingsJson([...(previous?.unanchoredFindings ?? []), ...carriedFindings], (message) => deps.warning(message)));
+        const carried = failCandidates(carriedFindings.map((finding) => finding.severity), 'carried');
         const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
             ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
             : [];
@@ -36362,16 +36467,19 @@ async function run(deps = exports.defaultDeps) {
     // Severities of the findings that are kept on the pull request from earlier
     // runs (files not re-reviewed). The gate has to count those alongside this
     // run's findings, or a carried-over blocker would stop failing the check.
-    let carriedSeverities = [];
+    let carriedFindings = [];
     if (config.postReview) {
         summaryCommentId = String(await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, body, render_1.MARKER_SUMMARY));
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, reReviewedPaths);
-        carriedSeverities = result.carriedSeverities;
+        carriedFindings = result.carriedFindings;
     }
     else {
         deps.info('post_review is false - not posting to GitHub.');
         deps.info(body);
-        carriedSeverities = await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        carriedFindings = reReviewedPaths
+            ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+            : [];
     }
     try {
         await deps.writeSummary(body);
@@ -36383,12 +36491,13 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('findings_count', anchored.length);
     deps.setOutput('comment_id', summaryCommentId);
     deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
+    deps.setOutput('findings_json', serializeFindingsJson([...anchored, ...allUnanchored, ...carriedFindings], (message) => deps.warning(message)));
     applyFailGate([
         ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
         ...(config.failOnUnanchored
             ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
             : []),
-        ...failCandidates(carriedSeverities, 'carried'),
+        ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
     ]);
 }
 
@@ -36763,7 +36872,7 @@ exports.fetchMergeBase = fetchMergeBase;
 exports.compareCommitsSince = compareCommitsSince;
 exports.upsertSummaryComment = upsertSummaryComment;
 exports.replaceInlineComments = replaceInlineComments;
-exports.fetchCarriedInlineSeverities = fetchCarriedInlineSeverities;
+exports.fetchCarriedInlineFindings = fetchCarriedInlineFindings;
 exports.anchorFindings = anchorFindings;
 const core_1 = __nccwpck_require__(7484);
 const github_1 = __nccwpck_require__(3228);
@@ -36982,10 +37091,21 @@ async function upsertSummaryComment(octokit, pullNumber, body, marker) {
     (0, core_1.info)(`Created summary comment ${data.id}.`);
     return data.id;
 }
+function carriedFindingFromComment(comment) {
+    if (!comment.path) {
+        return undefined;
+    }
+    const endLine = comment.line ?? comment.original_line ?? undefined;
+    const startLine = comment.start_line ?? comment.original_start_line ?? undefined;
+    const line = startLine ?? endLine ?? 1;
+    return (0, render_1.parseInlineFinding)(comment.body ?? '', comment.path, line, startLine !== undefined && endLine !== undefined && endLine !== line
+        ? endLine
+        : undefined);
+}
 async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths) {
     const { owner, repo } = ownerRepo();
     const login = await authenticatedLogin(octokit);
-    let carriedSeverities = [];
+    let carriedFindings = [];
     try {
         const previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
             owner,
@@ -36999,9 +37119,9 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             : mine;
         const staleIds = new Set(stale.map((comment) => comment.id));
         const kept = mine.filter((comment) => !staleIds.has(comment.id));
-        carriedSeverities = kept
-            .map((comment) => (0, render_1.parseInlineSeverity)(comment.body ?? ''))
-            .filter((severity) => severity !== undefined);
+        carriedFindings = kept
+            .map(carriedFindingFromComment)
+            .filter((finding) => finding !== undefined);
         for (const comment of stale) {
             try {
                 await octokit.rest.pulls.deleteReviewComment({
@@ -37042,14 +37162,15 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         await octokit.rest.pulls.createReviewComment(payload);
     }
     (0, core_1.info)(`Posted ${comments.length} inline comment(s).`);
-    return { posted: comments.length, carriedSeverities };
+    return { posted: comments.length, carriedFindings };
 }
 /**
- * Severities of the inline comments this action left on the pull request that
- * are still standing - used when a run posts nothing new but the `fail_on`
- * gate still has to account for findings from earlier runs.
+ * Findings reconstructed from the inline comments this action left on the pull
+ * request that are still standing - used when a run posts nothing new (or
+ * skips re-reviewing a file) so `findings_json` and the `fail_on` gate still
+ * account for findings from earlier runs.
  */
-async function fetchCarriedInlineSeverities(octokit, pullNumber, marker) {
+async function fetchCarriedInlineFindings(octokit, pullNumber, marker) {
     const { owner, repo } = ownerRepo();
     const login = await authenticatedLogin(octokit);
     try {
@@ -37062,8 +37183,8 @@ async function fetchCarriedInlineSeverities(octokit, pullNumber, marker) {
         return comments
             .filter((comment) => comment.body?.includes(marker) &&
             (login === undefined || comment.user?.login === login))
-            .map((comment) => (0, render_1.parseInlineSeverity)(comment.body ?? ''))
-            .filter((severity) => severity !== undefined);
+            .map(carriedFindingFromComment)
+            .filter((finding) => finding !== undefined);
     }
     catch (error) {
         (0, core_1.warning)(`Could not list previous inline comments: ${error.message}`);
@@ -37685,7 +37806,9 @@ exports.MAX_SKIPPED_FILES_LISTED = exports.MARKER_INLINE = exports.MARKER_SUMMAR
 exports.unlistedSkippedCount = unlistedSkippedCount;
 exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
+exports.sanitizeModelText = sanitizeModelText;
 exports.renderFindingBody = renderFindingBody;
+exports.parseInlineFinding = parseInlineFinding;
 exports.parseInlineSeverity = parseInlineSeverity;
 exports.prepareUnanchoredFindings = prepareUnanchoredFindings;
 exports.parseSummaryMarker = parseSummaryMarker;
@@ -37932,7 +38055,7 @@ function escapeUnclosedHtmlComments(text) {
     }
     return result;
 }
-/** Sanitises model-generated text before it is embedded in markdown comments. */
+/** Sanitises model-generated text before it is embedded in markdown comments or outputs. */
 function sanitizeModelText(text) {
     return neutralizeExternalImages(stripActionMarkers(text));
 }
@@ -37978,6 +38101,77 @@ const INLINE_SEVERITY_RE = /<!--\s*ollama-review-action:inline[^>]*?\bseverity=(
 // Fallback for comments posted before the marker carried the severity: the
 // bolded header line is rendered as `**<emoji> \`severity\` - title**`.
 const HEADER_SEVERITY_RE = /\*\*[^`\n]*`(blocker|critical|major|minor|nit)`/;
+const INLINE_FINDING_HEADER_RE = /^\*\*[^`\n]*`(blocker|critical|major|minor|nit)`\s+-\s+(.*)\*\*$/;
+const INLINE_MARKER_LINE_RE = /^<!--\s*ollama-review-action:inline\b/;
+const INLINE_FOOTER_LINE_RE = /^<sub>Model-generated finding - verify against the diff before acting\.<\/sub>$/;
+const INLINE_SUGGESTION_LINE_RE = /^(Model-generated suggestion \(review before applying\):|Suggested change: model-generated; review before applying\.)$/;
+/**
+ * Reconstructs a finding from an inline comment this action posted, for
+ * carried-over findings on files that were not re-reviewed. Returns undefined
+ * when the comment has no parseable severity.
+ */
+function parseInlineFinding(body, path, line, endLine) {
+    const severity = parseInlineSeverity(body);
+    if (!severity) {
+        return undefined;
+    }
+    const lines = body.split('\n');
+    const headerIndex = lines.findIndex((candidate) => INLINE_FINDING_HEADER_RE.test(candidate));
+    let title;
+    let bodyLines;
+    if (headerIndex >= 0) {
+        const match = INLINE_FINDING_HEADER_RE.exec(lines[headerIndex] ?? '');
+        title = (match?.[2] ?? '').trim() || 'Carried finding';
+        bodyLines = lines.slice(headerIndex + 1);
+    }
+    else {
+        const stripped = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+        const [first = '', ...rest] = stripped.split('\n');
+        title = first.replace(/^\*\*|\*\*$/g, '').trim() || 'Carried finding';
+        bodyLines = rest;
+    }
+    const contentLines = bodyLines.slice();
+    const trimBlank = (fromStart) => {
+        while (fromStart && contentLines.length > 0 && (contentLines[0] ?? '').trim() === '') {
+            contentLines.shift();
+        }
+        while (!fromStart &&
+            contentLines.length > 0 &&
+            (contentLines[contentLines.length - 1] ?? '').trim() === '') {
+            contentLines.pop();
+        }
+    };
+    trimBlank(true);
+    trimBlank(false);
+    if (contentLines.length > 0 &&
+        INLINE_MARKER_LINE_RE.test((contentLines[contentLines.length - 1] ?? '').trim())) {
+        contentLines.pop();
+        trimBlank(false);
+    }
+    if (contentLines.length > 0 &&
+        INLINE_FOOTER_LINE_RE.test((contentLines[contentLines.length - 1] ?? '').trim())) {
+        contentLines.pop();
+        trimBlank(false);
+    }
+    let suggestionIndex = -1;
+    for (let index = 0; index < contentLines.length; index += 1) {
+        if (INLINE_SUGGESTION_LINE_RE.test((contentLines[index] ?? '').trim())) {
+            suggestionIndex = index;
+        }
+    }
+    if (suggestionIndex >= 0) {
+        contentLines.splice(suggestionIndex);
+    }
+    const bodyText = contentLines.join('\n').trim();
+    return {
+        path,
+        line,
+        ...(endLine !== undefined ? { end_line: endLine } : {}),
+        severity,
+        title,
+        body: bodyText,
+    };
+}
 /**
  * Reads the severity out of an inline comment posted by this action. Returns
  * undefined when it cannot be determined - callers should treat unknown as

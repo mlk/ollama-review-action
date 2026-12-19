@@ -370,6 +370,15 @@ describe('run', () => {
     assert.equal(inline.length, 1);
     assert.match(String(inline[0]?.body), /Real issue/);
     assert.equal(recorded.outputs.findings_count, 1);
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'major',
+        title: 'Real issue',
+        body: 'Supported by the diff.',
+      },
+    ]);
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /1 finding\./);
   });
@@ -427,6 +436,7 @@ describe('run', () => {
     );
 
     assert.equal(recorded.outputs.findings_count, 0);
+    assert.equal(recorded.outputs.findings_json, '[]');
     assert.equal(recorded.created.filter((call) => 'path' in call).length, 0);
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /0 findings\./);
@@ -712,6 +722,531 @@ describe('run', () => {
     assert.equal(recorded.outputs.comment_id, '100');
     assert.equal(recorded.outputs.failed, 'false');
     assert.equal(recorded.outputs.budget_exhausted, 'false');
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'major',
+        title: 'Something is wrong',
+        body: 'Here is why.',
+      },
+    ]);
+    assert.doesNotMatch(String(recorded.outputs.findings_json), /\n/);
+  });
+
+  it('emits findings_json as an empty array when there are no findings and post_review is false', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_json, '[]');
+  });
+
+  it('includes end_line in findings_json when present', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Found one.',
+              findings: [
+                {
+                  path: 'src/app.ts',
+                  line: 2,
+                  end_line: 3,
+                  severity: 'minor',
+                  title: 'Range',
+                  body: 'Multi-line.',
+                },
+              ],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        end_line: 3,
+        severity: 'minor',
+        title: 'Range',
+        body: 'Multi-line.',
+      },
+    ]);
+  });
+
+  it('includes unanchored findings with their claimed line in findings_json', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Unanchored finding.',
+              findings: [
+                {
+                  path: 'src/not-in-diff.ts',
+                  line: 77,
+                  severity: 'critical',
+                  title: 'Off diff',
+                  body: 'Not in the diff.',
+                },
+              ],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/not-in-diff.ts',
+        line: 77,
+        severity: 'critical',
+        title: 'Off diff',
+        body: 'Not in the diff.',
+      },
+    ]);
+  });
+
+  it('sanitises text fields in findings_json', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Sanitised.',
+              findings: [
+                {
+                  path: 'src/app.ts',
+                  line: 2,
+                  severity: 'major',
+                  title: 'Title <!-- ollama-review-action:inline -->',
+                  body: 'Body ![pixel](https://evil.example/p.png)',
+                },
+              ],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    const findings = JSON.parse(String(recorded.outputs.findings_json)) as Array<{
+      title: string;
+      body: string;
+    }>;
+    assert.equal(findings[0]?.title, 'Title ');
+    assert.doesNotMatch(findings[0]?.body ?? '', /!\[pixel\]/);
+    assert.match(findings[0]?.body ?? '', /\[image: pixel\]\(https:\/\/evil\.example\/p\.png\)/);
+  });
+
+  const manyFindings = () =>
+    Array.from({ length: 120 }, (_, index) => ({
+      path: 'src/app.ts',
+      line: 2,
+      severity: index === 119 ? 'blocker' : 'nit',
+      title: `Finding ${index}`,
+      body: 'x'.repeat(12000),
+    }));
+
+  it('excludes verify-dropped findings from findings_json and matches findings_count', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [1] });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_count, 1);
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [keepFinding]);
+  });
+
+  it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
+    const findings = manyFindings();
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Many findings.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ severity: string; body: string }>;
+    assert.ok(parsed.length > 0);
+    assert.ok(parsed.some((finding) => finding.severity === 'blocker'));
+    assert.ok(parsed.length < findings.length);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('posts inline comments for findings trimmed from findings_json', async () => {
+    const findings = manyFindings();
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Many findings.', findings }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ title: string }>;
+    assert.ok(parsed.length < findings.length);
+    const dropped = findings.find(
+      (finding) => !parsed.some((entry) => entry.title === finding.title),
+    );
+    assert.ok(dropped);
+    const inlineComments = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inlineComments.length, findings.length);
+    assert.ok(
+      inlineComments.some((call) =>
+        new RegExp(`Finding ${findings.indexOf(dropped)}\\b`).test(String(call.body)),
+      ),
+    );
+  });
+
+  it('truncates a single oversized finding body instead of dropping it from findings_json', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body: 'x'.repeat(1_100_000),
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ severity: string; title: string; body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.severity, 'blocker');
+    assert.equal(parsed[0]?.title, 'Huge finding');
+    assert.ok((parsed[0]?.body.length ?? 0) < finding.body.length);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('truncates oversized findings on code point boundaries without losing astral characters', async () => {
+    const prefix = 'x';
+    const emoji = '\u{1f600}';
+    const body = prefix + emoji.repeat(30000);
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body,
+    };
+    const emptyOverhead = Buffer.byteLength(
+      JSON.stringify({
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'Huge finding',
+        body: '',
+      }),
+      'utf8',
+    );
+    const expectedEmoji = Math.floor((100_000 - 2 - emptyOverhead - prefix.length) / 4);
+    const expectedBody = prefix + emoji.repeat(expectedEmoji);
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.body, expectedBody);
+    assert.ok((parsed[0]?.body.length ?? 0) < body.length);
+  });
+
+  it('recovers from a binary-search undershoot inside a surrogate pair', async () => {
+    const emoji = '\u{1f600}';
+    const prefix = 'x'.repeat(99910);
+    const body = `${prefix}${emoji}${'y'.repeat(100)}`;
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body,
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.body, `${prefix}${emoji}`);
+  });
+
+  it('drops findings whose non-body fields exceed the findings_json bound but keeps ones that fit', async () => {
+    const findings = [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'T'.repeat(200_000),
+        body: 'Body.',
+      },
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Small nit',
+        body: 'Small.',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge title.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Small nit',
+        body: 'Small.',
+      },
+    ]);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('emits [] when no finding can fit within the findings_json bound', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'T'.repeat(200_000),
+      body: 'Body.',
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge title.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_json, '[]');
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('still fails the gate when an unsalvageable finding is dropped from findings_json', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'T'.repeat(200_000),
+      body: 'Body.',
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge title.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ failOn: 'blocker', postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_json, '[]');
+    assert.equal(recorded.outputs.failed, 'true');
+  });
+
+  it('truncates escape-dense oversized bodies within the serialized findings_json bound', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body: '"\n'.repeat(60_000),
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.ok((parsed[0]?.body.length ?? 0) < finding.body.length);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('keeps a small blocker when a lower-severity body is huge', async () => {
+    const findings = [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Huge nit',
+        body: 'x'.repeat(1_100_000),
+      },
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'Small blocker',
+        body: 'small',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Findings.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const parsed = JSON.parse(String(recorded.outputs.findings_json)) as Array<{
+      severity: string;
+      title: string;
+    }>;
+    assert.deepEqual(parsed.map((finding) => finding.title), ['Small blocker']);
+  });
+
+  it('keeps a huge blocker truncated when smaller lower-severity findings would fit', async () => {
+    const findings = [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'Huge blocker',
+        body: 'x'.repeat(1_100_000),
+      },
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Small nit',
+        body: 'small',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Findings.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const parsed = JSON.parse(String(recorded.outputs.findings_json)) as Array<{
+      severity: string;
+      body: string;
+    }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.severity, 'blocker');
+    assert.ok(parsed[0]?.body.length && parsed[0].body.length < findings[0]!.body.length);
   });
 
   it('writes the job summary', async () => {
@@ -895,6 +1430,15 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: JSON.stringify([
+        {
+          path: 'src/outside.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]),
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -913,6 +1457,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -932,6 +1477,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'false',
     });
     assert.ok(
@@ -972,6 +1518,15 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: JSON.stringify([
+        {
+          path: 'src/outside.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]),
       failed: 'false',
     });
     assert.equal(recorded.failures.length, 0);
@@ -1112,6 +1667,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'false',
     });
   });
@@ -1126,6 +1682,14 @@ describe('run', () => {
     );
 
     assert.equal(recorded.created.length, 0);
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      budget_exhausted: 'false',
+      findings_json: '[]',
+      failed: 'false',
+    });
   });
 
   it('does not post when post_review is false', async () => {
@@ -1395,6 +1959,7 @@ describe('run', () => {
         findings_count: 0,
         comment_id: '',
         budget_exhausted: 'false',
+        findings_json: '[]',
         failed: 'false',
       });
     });
@@ -2049,13 +2614,21 @@ describe('run', () => {
     });
 
     it('counts carried inline findings with post_review false on the main path', async () => {
+      const carriedFinding = {
+        path: 'src/other.ts',
+        line: 4,
+        severity: 'major',
+        title: 'old finding',
+        body: 'Still applies.',
+      };
       const seed = {
         issueComments: [previousSummary],
         reviewComments: [
           {
             id: 77,
-            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=major -->',
+            body: '**\u{1F7E1} `major` - old finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=major -->',
             path: 'src/other.ts',
+            line: 4,
             user: { login: 'bot' },
           },
         ],
@@ -2077,6 +2650,39 @@ describe('run', () => {
 
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [carriedFinding]);
+    });
+
+    it('ignores superseded inline comments on re-reviewed files when post_review is false', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `critical` - stale finding**\n\nSuperseded.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () => config({ failOn: 'critical', postReview: false }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.findings_json, '[]');
     });
 
     it('keeps skipped files from the full PR file list in Not reviewed during incremental runs', async () => {
@@ -2257,6 +2863,158 @@ describe('run', () => {
       assert.doesNotMatch(body, /:merge-base=/);
       assert.equal(recorded.outputs.failed, 'true');
       assert.equal(recorded.outputs.budget_exhausted, 'true');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'file-2.ts',
+          line: 1,
+          severity: 'critical',
+          title: 'Persisted critical',
+          body: 'Still applies.',
+        },
+        {
+          path: 'file-2.ts',
+          line: 1,
+          severity: 'major',
+          title: 'old finding',
+          body: '',
+        },
+      ]);
+    });
+
+    it('includes persisted unanchored and current anchored findings in findings_json on incremental runs', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/out-of-diff.ts',
+            line: 9,
+            severity: 'critical',
+            title: 'Persisted unanchored',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `critical` - Old carried finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({
+          summary: 'Found something.',
+          findings: [
+            {
+              path: 'src/app.ts',
+              line: 2,
+              severity: 'major',
+              title: 'New anchored',
+              body: 'In the diff.',
+            },
+          ],
+        }),
+      });
+
+      await run(deps(recorded, { chat }, twoFiles, {}, seed));
+
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/app.ts',
+          line: 2,
+          severity: 'major',
+          title: 'New anchored',
+          body: 'In the diff.',
+        },
+        {
+          path: 'src/out-of-diff.ts',
+          line: 9,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+        {
+          path: 'src/other.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Old carried finding',
+          body: 'Still applies.',
+        },
+      ]);
+      assert.ok(!recorded.deleted.some((call) => call.comment_id === 77));
+    });
+
+    it('bounds findings_json re-emitted on a no-op and logs a warning', async () => {
+      const hugeComment = (id: number) => ({
+        id,
+        body: `**\u{1F534} \`critical\` - Huge ${id}**\n\n${'x'.repeat(60_000)}\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->`,
+        path: `src/file-${id}.ts`,
+        line: 4,
+        user: { login: 'bot' },
+      });
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase} -->\n## Ollama review\n`,
+          },
+        ],
+        reviewComments: [hugeComment(77), hugeComment(78)],
+      };
+
+      await run(deps(recorded, { info: () => {} }, twoFiles, {}, seed));
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.created.length, 0);
+      const raw = String(recorded.outputs.findings_json);
+      assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+      assert.ok(JSON.parse(raw).length >= 1);
+      assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+    });
+
+    it('preserves end_line for carried multi-line inline comments', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F7E1} `major` - Range carried**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/other.ts',
+            start_line: 3,
+            line: 5,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          { ...noFindings, loadConfig: () => config({ postReview: false }) },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/other.ts',
+          line: 3,
+          end_line: 5,
+          severity: 'major',
+          title: 'Range carried',
+          body: 'Still applies.',
+        },
+      ]);
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {
@@ -2272,6 +3030,14 @@ describe('run', () => {
 
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.created.length, 0);
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: '[]',
+        failed: 'false',
+      });
       assert.ok(logs.some((line) => /leaving the existing review in place/i.test(line)));
     });
 
@@ -2289,15 +3055,73 @@ describe('run', () => {
 
       assert.equal(recorded.prompts.length, 0);
       assert.deepEqual(recorded.compareCalls, ['main...sha123']);
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: '[]',
+        failed: 'false',
+      });
       assert.ok(logs.some((line) => /not changed/i.test(line)));
+    });
+
+    it('emits persisted unanchored findings on a no-op while still applying the fail gate', async () => {
+      const persistedUnanchored = {
+        path: 'src/payments/out-of-diff.ts',
+        line: 9,
+        severity: 'critical',
+        title: 'Persisted unanchored',
+        body: 'Still applies.',
+      };
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([persistedUnanchored]),
+        'utf8',
+      ).toString('base64url');
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`,
+          },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            info: () => {},
+            chat: async () => {
+              throw new Error('must not be called');
+            },
+            loadConfig: () => config({ failOn: 'critical' }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: JSON.stringify([persistedUnanchored]),
+        failed: 'true',
+      });
+      assert.match(recorded.failures[0] ?? '', /unanchored finding/);
     });
 
     const carriedComment = (severity?: string): Record<string, unknown> => ({
       id: 77,
       body: severity
-        ? `**old finding**\n\n<!-- ollama-review-action:inline severity=${severity} -->`
+        ? `**\u{1F534} \`${severity}\` - old finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=${severity} -->`
         : '<!-- ollama-review-action:inline -->unparseable legacy comment',
       path: 'src/other.ts',
+      line: 4,
       user: { login: 'bot' },
     });
     const noFindings = {
@@ -2305,6 +3129,71 @@ describe('run', () => {
         content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
       }),
     };
+
+    it('does not carry earlier inline comments on a full review, even for skipped files', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          carriedComment('critical'),
+          { ...carriedComment('critical'), id: 78 },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () =>
+              config({
+                failOn: 'critical',
+                incremental: false,
+                excludePaths: ['src/other.ts'],
+              }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id).sort(), [77, 78]);
+    });
+
+    it('does not carry earlier inline comments on a full review with post_review false', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          carriedComment('critical'),
+          { ...carriedComment('critical'), id: 78 },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () =>
+              config({
+                failOn: 'critical',
+                incremental: false,
+                excludePaths: ['src/other.ts'],
+                postReview: false,
+              }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.deleted.length, 0);
+    });
 
     it('fails the gate on a carried-over finding even with nothing new to report', async () => {
       const seed = {
@@ -2329,6 +3218,43 @@ describe('run', () => {
       assert.match(recorded.failures[0] ?? '', /critical/);
     });
 
+    it('reconstructs a legacy carried inline comment in findings_json', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=critical -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          { ...noFindings, loadConfig: () => config({ failOn: 'critical' }) },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/other.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'old finding',
+          body: '',
+        },
+      ]);
+    });
+
     it('does not fail the gate on a carried-over comment whose severity cannot be parsed', async () => {
       const seed = {
         issueComments: [previousSummary],
@@ -2347,6 +3273,7 @@ describe('run', () => {
       );
 
       assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.findings_json, '[]');
       assert.equal(recorded.failures.length, 0);
     });
 
@@ -2369,7 +3296,22 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 0);
-      assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'blocker',
+            title: 'old finding',
+            body: 'Still applies.',
+          },
+        ]),
+        failed: 'true',
+      });
       assert.match(recorded.failures[0] ?? '', /blocker/);
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
     });

@@ -251,8 +251,8 @@ function escapeUnclosedHtmlComments(text: string): string {
   return result;
 }
 
-/** Sanitises model-generated text before it is embedded in markdown comments. */
-function sanitizeModelText(text: string): string {
+/** Sanitises model-generated text before it is embedded in markdown comments or outputs. */
+export function sanitizeModelText(text: string): string {
   return neutralizeExternalImages(stripActionMarkers(text));
 }
 
@@ -304,6 +304,92 @@ const INLINE_SEVERITY_RE = /<!--\s*ollama-review-action:inline[^>]*?\bseverity=(
 // Fallback for comments posted before the marker carried the severity: the
 // bolded header line is rendered as `**<emoji> \`severity\` - title**`.
 const HEADER_SEVERITY_RE = /\*\*[^`\n]*`(blocker|critical|major|minor|nit)`/;
+
+const INLINE_FINDING_HEADER_RE =
+  /^\*\*[^`\n]*`(blocker|critical|major|minor|nit)`\s+-\s+(.*)\*\*$/;
+const INLINE_MARKER_LINE_RE = /^<!--\s*ollama-review-action:inline\b/;
+const INLINE_FOOTER_LINE_RE =
+  /^<sub>Model-generated finding - verify against the diff before acting\.<\/sub>$/;
+const INLINE_SUGGESTION_LINE_RE =
+  /^(Model-generated suggestion \(review before applying\):|Suggested change: model-generated; review before applying\.)$/;
+
+/**
+ * Reconstructs a finding from an inline comment this action posted, for
+ * carried-over findings on files that were not re-reviewed. Returns undefined
+ * when the comment has no parseable severity.
+ */
+export function parseInlineFinding(
+  body: string,
+  path: string,
+  line: number,
+  endLine?: number,
+): Finding | undefined {
+  const severity = parseInlineSeverity(body);
+  if (!severity) {
+    return undefined;
+  }
+  const lines = body.split('\n');
+  const headerIndex = lines.findIndex((candidate) => INLINE_FINDING_HEADER_RE.test(candidate));
+  let title: string;
+  let bodyLines: string[];
+  if (headerIndex >= 0) {
+    const match = INLINE_FINDING_HEADER_RE.exec(lines[headerIndex] ?? '');
+    title = (match?.[2] ?? '').trim() || 'Carried finding';
+    bodyLines = lines.slice(headerIndex + 1);
+  } else {
+    const stripped = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+    const [first = '', ...rest] = stripped.split('\n');
+    title = first.replace(/^\*\*|\*\*$/g, '').trim() || 'Carried finding';
+    bodyLines = rest;
+  }
+  const contentLines = bodyLines.slice();
+  const trimBlank = (fromStart: boolean): void => {
+    while (fromStart && contentLines.length > 0 && (contentLines[0] ?? '').trim() === '') {
+      contentLines.shift();
+    }
+    while (
+      !fromStart &&
+      contentLines.length > 0 &&
+      (contentLines[contentLines.length - 1] ?? '').trim() === ''
+    ) {
+      contentLines.pop();
+    }
+  };
+  trimBlank(true);
+  trimBlank(false);
+  if (
+    contentLines.length > 0 &&
+    INLINE_MARKER_LINE_RE.test((contentLines[contentLines.length - 1] ?? '').trim())
+  ) {
+    contentLines.pop();
+    trimBlank(false);
+  }
+  if (
+    contentLines.length > 0 &&
+    INLINE_FOOTER_LINE_RE.test((contentLines[contentLines.length - 1] ?? '').trim())
+  ) {
+    contentLines.pop();
+    trimBlank(false);
+  }
+  let suggestionIndex = -1;
+  for (let index = 0; index < contentLines.length; index += 1) {
+    if (INLINE_SUGGESTION_LINE_RE.test((contentLines[index] ?? '').trim())) {
+      suggestionIndex = index;
+    }
+  }
+  if (suggestionIndex >= 0) {
+    contentLines.splice(suggestionIndex);
+  }
+  const bodyText = contentLines.join('\n').trim();
+  return {
+    path,
+    line,
+    ...(endLine !== undefined ? { end_line: endLine } : {}),
+    severity,
+    title,
+    body: bodyText,
+  };
+}
 
 /**
  * Reads the severity out of an inline comment posted by this action. Returns
