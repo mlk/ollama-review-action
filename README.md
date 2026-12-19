@@ -144,7 +144,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. On incremental runs, anchored findings from earlier reviews on files that were not re-reviewed are omitted even though their posted comments remain, so the array can be longer than `findings_count`, which counts anchored inline comments only. Excludes findings dropped by `verify`, matching the posted comments and `findings_count`. Text fields are sanitised like posted comments. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 100 KB (under the ~128 KiB per-env-string limit for downstream handoff): lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. A run that exits as a no-op (recorded head and merge base unchanged, e.g. a reopen) emits `[]` even if persisted unanchored findings exist. On the currently pinned release this output is unset; the next pins PR removes this note. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. On incremental runs, anchored findings from earlier reviews on files that were not re-reviewed are omitted even though their posted comments remain, so the array can be longer than `findings_count`, which counts anchored inline comments only. Excludes findings dropped by `verify`, matching the posted comments and `findings_count`. Text fields are sanitised like posted comments. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 100 KB (under the ~128 KiB per-env-string limit for downstream handoff): lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated, and if its non-body fields alone still exceed the bound the entry is dropped and the output is `[]` (its inline comment, if any, remains posted). A warning is logged either way. A run that exits as a no-op (recorded head and merge base unchanged, e.g. a reopen) emits `[]` even if persisted unanchored findings exist. On the currently pinned release this output is unset; the next pins PR removes this note. |
 
 
 ### Using `findings_json` downstream
@@ -170,16 +170,23 @@ Add these steps to the workflow from [Setup](#setup), keeping its `if`, `concurr
           node -e '
             const order = ["nit", "minor", "major", "critical", "blocker"];
             const findings = JSON.parse(process.env.FINDINGS_JSON);
-            const blocking = findings.some(
+            const blocking = findings.filter(
               (finding) =>
                 order.indexOf(finding.severity) >= order.indexOf("critical") &&
                 finding.path.startsWith("src/payments/"),
             );
-            if (blocking) process.exit(1);
+            if (blocking.length > 0) {
+              console.error(
+                `Blocking findings:\n${blocking
+                  .map((finding) => `- [${finding.severity}] ${finding.path}:${finding.line} ${finding.title}`)
+                  .join("\n")}`,
+              );
+              process.exit(1);
+            }
           '
 ```
 
-This gate sees anchored findings from the current run plus unanchored findings, which persist across incremental runs until their file is re-reviewed or a full review replaces them. Anchored findings on files that were not re-reviewed are not included, and files skipped from review entirely (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries at all - set `incremental: false` and also fail on `budget_exhausted` if the gate must see every finding on the pull request.
+This gate sees anchored findings from the current run plus unanchored findings, which persist across incremental runs until their file is re-reviewed or a full review replaces them. Anchored findings on files that were not re-reviewed are not included, and files skipped from review entirely (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries at all. A run that exits as a no-op (recorded head and merge base unchanged, e.g. a reopen) emits `[]` even when persisted unanchored findings exist, so the gate passes then - set `incremental: false` and also fail on `budget_exhausted` if the gate must see every finding on the pull request.
 
 
 ## Blocking a pull request

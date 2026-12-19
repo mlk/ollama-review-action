@@ -995,6 +995,32 @@ describe('run', () => {
     assert.equal(parsed[0]?.body, `${prefix}${emoji}`);
   });
 
+  it('drops a finding whose non-body fields alone exceed the findings_json bound', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'T'.repeat(200_000),
+      body: 'Body.',
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge title.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_json, '[]');
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
   it('keeps a huge blocker truncated when smaller lower-severity findings would fit', async () => {
     const findings = [
       {
