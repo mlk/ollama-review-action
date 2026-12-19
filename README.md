@@ -82,7 +82,7 @@ The example above skips pull requests from forks, because GitHub withholds repos
 ```yaml
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   review:
@@ -151,7 +151,7 @@ Anything else fails the action at startup with a clear error, before any network
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until pins PR.
+Pinned release: `findings_json` unset; `|| '[]'` keeps workflow valid until pins PR.
 
 Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
 
@@ -204,7 +204,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review is posted first; the job fails afterwards if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips (`review_drafts: false`) do not gate: drafts cannot merge; the next non-draft run requires `ready_for_review` in the trigger or a later push (a job-level `draft == false` guard only blocks draft runner starts), then reviews files changed since the last review (or the full diff) and re-evaluates current/carried findings. Combine with a required status check to block merges.
+The review posts first; the job fails afterwards if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips (`review_drafts: false`) do not gate: drafts cannot merge; the next non-draft run requires `ready_for_review` in the trigger or a later push (a job-level `draft == false` guard only blocks draft runner starts), then reviews files changed since the last review (or the full diff) and re-evaluates current/carried findings. Combine with a required status check to block merges.
 
 ## Review profiles
 
