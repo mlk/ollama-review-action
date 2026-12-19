@@ -148,7 +148,8 @@ before pushing:
   (partially) and the `failed` draft-skip/unreadable-state note; `findings_json` still lacks
   the draft/skip, unreadable-persisted-state, and early-exit (no changed files, nothing
   reviewable, no reviewable file changed) paths; complete the rest - and those `findings_json`
-  scopes - in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
+  scopes - and remove this pending note in the PR that closes issue #45 without exceeding the
+  `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
   stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
   of the JSON), not JS string length - UTF-16 code units undercount surrogate-pair content by
@@ -177,15 +178,18 @@ before pushing:
   - no reviewable file changed since the last review.
   Draft skips do not gate: they emit neutral outputs, leave the recorded baseline untouched (so
   draft-period changes are not skipped later), and do not re-evaluate the gate - drafts cannot
-  merge, and the next non-draft run requires `ready_for_review` in the trigger or a later push
-  (a job-level `draft == false` guard only blocks draft runner starts), reviews files changed
-  since the recorded baseline (or the full diff if none), and re-evaluates the gate against
-  current and carried findings.
+  merge, but the skip's green run remains the head SHA's status check after the PR is marked
+  ready, so a trigger without `ready_for_review` (and no later push) satisfies a required
+  status check with no ready-state review; keep `ready_for_review` in the trigger. The next
+  non-draft run (a job-level `draft == false` guard only blocks draft runner starts) reviews
+  files changed since the recorded baseline (or the full diff if none) and re-evaluates the
+  gate against current and carried findings.
   An early return whose persisted state cannot be read does not re-emit carried findings: the
   gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
   set - see "Blocking a pull request" in the README. Carried state is as defined under
-  `findings_json` in the README Outputs table; with `post_review: false`, carried findings
-  exclude paths re-reviewed this run for both `findings_json` and `fail_on`. If the currently
+  `findings_json` in the README Outputs table. Carried findings always exclude paths re-reviewed
+  this run; with `post_review: false` the stale comments on those paths remain posted but still
+  do not count, for both `findings_json` and `fail_on`. If the currently
   pinned release leaves outputs unset on a skip path, document that in the README's Outputs
   table and make the next pins PR remove the note - do not add new unset paths.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any
