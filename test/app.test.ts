@@ -918,6 +918,51 @@ describe('run', () => {
     assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
+  it('truncates oversized findings on code point boundaries without losing astral characters', async () => {
+    const prefix = 'x';
+    const emoji = '\u{1f600}';
+    const body = prefix + emoji.repeat(30000);
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body,
+    };
+    const emptyOverhead = Buffer.byteLength(
+      JSON.stringify({
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'Huge finding',
+        body: '',
+      }),
+      'utf8',
+    );
+    const expectedEmoji = Math.floor((100_000 - 2 - emptyOverhead - prefix.length) / 4);
+    const expectedBody = prefix + emoji.repeat(expectedEmoji);
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0]?.body, expectedBody);
+    assert.ok((parsed[0]?.body.length ?? 0) < body.length);
+  });
+
   it('keeps a huge blocker truncated when smaller lower-severity findings would fit', async () => {
     const findings = [
       {

@@ -36045,7 +36045,25 @@ function truncateFindingToFit(entry, maxBytes) {
             high = middle - 1;
         }
     }
-    return { ...withoutBody, body: bestBody };
+    let end = bestBody.length;
+    while (end < entry.body.length) {
+        const code = entry.body.charCodeAt(end);
+        const next = entry.body.charCodeAt(end + 1);
+        const isPair = code >= 0xd800 &&
+            code <= 0xdbff &&
+            next >= 0xdc00 &&
+            next <= 0xdfff;
+        const step = isPair ? 2 : 1;
+        const candidate = {
+            ...withoutBody,
+            body: entry.body.slice(0, end + step),
+        };
+        if (encodedBytes(candidate) > maxBytes) {
+            break;
+        }
+        end += step;
+    }
+    return { ...withoutBody, body: entry.body.slice(0, end) };
 }
 function serializeFindingsJson(findings, warn) {
     const entries = findings.map(toJsonFinding);
