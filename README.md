@@ -113,7 +113,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `context_max_chars` | `12000` | Maximum characters per context file before it is truncated. |
 | `reasoning_effort` | model default | Thinking budget for reasoning models: `low`, `medium`, `high`. |
 | `temperature` | `0.2` | Sampling temperature. |
-| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on non-re-reviewed files. |
+| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on files not processed this run (including skipped files); threads the action marked 'appears fixed' are excluded. |
 | `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They persist across incremental runs (recorded in the summary comment) until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
 | `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add no new entries, but their earlier inline comments are carried). |

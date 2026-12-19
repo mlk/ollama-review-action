@@ -696,6 +696,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   const changedFilePaths = new Set<string>();
   for (const file of files) {
+    if (file.status === 'deleted') {
+      continue;
+    }
     changedFilePaths.add(file.path);
     if (file.previousPath) {
       changedFilePaths.add(file.previousPath);

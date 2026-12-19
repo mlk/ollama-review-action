@@ -36438,6 +36438,9 @@ async function run(deps = exports.defaultDeps) {
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
     const changedFilePaths = new Set();
     for (const file of files) {
+        if (file.status === 'deleted') {
+            continue;
+        }
         changedFilePaths.add(file.path);
         if (file.previousPath) {
             changedFilePaths.add(file.previousPath);
@@ -37196,7 +37199,8 @@ async function threadIdsForComments(octokit, owner, repo, pullNumber, login) {
             }));
             const threads = result?.repository?.pullRequest?.reviewThreads;
             for (const thread of threads?.nodes ?? []) {
-                const replied = (thread.comments?.nodes ?? []).some((comment) => comment.body?.includes(FIXED_REPLY_MARKER) &&
+                const replied = (thread.comments?.nodes ?? []).some((comment, index) => index > 0 &&
+                    comment.body?.includes(FIXED_REPLY_MARKER) &&
                     (login === undefined || comment.author?.login === login));
                 for (const comment of thread.comments?.nodes ?? []) {
                     map.set(comment.databaseId, {

@@ -500,7 +500,8 @@ async function threadIdsForComments(
       const threads = result?.repository?.pullRequest?.reviewThreads;
       for (const thread of threads?.nodes ?? []) {
         const replied = (thread.comments?.nodes ?? []).some(
-          (comment) =>
+          (comment, index) =>
+            index > 0 &&
             comment.body?.includes(FIXED_REPLY_MARKER) &&
             (login === undefined || comment.author?.login === login),
         );
