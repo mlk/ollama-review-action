@@ -145,9 +145,10 @@ before pushing:
   restructuring tracked in issue #45, only `findings_json` documents per-path scope; complete
   the rest in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
-  stay within the Linux per-value limit (~128 KiB), measured after JSON serialization; the
-  Windows ~32K-character limit is not always met, so the README documents gating on a file
-  there - do not raise the bound past the Linux limit. Test escape-dense and surrogate-pair
+  stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
+  of the JSON), not JS string length - UTF-16 code units undercount surrogate-pair content by
+  2x; the Windows ~32K-character limit is not always met, so the README documents gating on a
+  file there - do not raise the bound past the Linux limit. Test escape-dense and surrogate-pair
   content on each path that emits the output.
 - **Keep the PR description in sync with the change.** Its size bounds, scope claims, and test
   list must match the code and README; update it whenever review fixes change behavior.
@@ -159,8 +160,9 @@ before pushing:
   `comment_id=''`, `failed=false`, `budget_exhausted=false`, `findings_json='[]'`), and its
   tests must pin the full outputs object. Exception: the no-op and early-exit paths that
   re-evaluate `fail_on` against carried findings (a no-op - recorded head and merge base both
-  unchanged; no changed files; nothing left after exclude_paths/max_files filtering; no
-  previously-reviewed file changed) re-emit the active carried state in `findings_json` and
+  unchanged; no changed files; nothing reviewable left after skipping - missing patch,
+  deleted, zero reviewable lines, excluded or over max_files; no reviewable file changed
+  since the last review) re-emit the active carried state in `findings_json` and
   set `failed` from that re-evaluation instead of the neutral `false` - carried inline
   findings reconstructed from posted comments plus persisted unanchored findings from the
   summary marker - so a downstream gate still sees them on reopen or re-run. Carried state is
@@ -175,8 +177,9 @@ before pushing:
   cause/reference (for example, the merge base when the head is unchanged). Do not blame an
   older version when a failed lookup can produce the same marker. README statements must
   match exact semantics (ancestry vs cause, union vs intersection, what happens on
-  retarget/advance). Keep every `context_files` entry (currently `AGENTS.md` and
-  `README.md`) within its `context_max_chars` budget in `.github/workflows/self-review.yml`;
+  retarget/advance).
+- **Keep context files within budget.** Every `context_files` entry (currently `AGENTS.md` and
+  `README.md`) must fit its `context_max_chars` budget in `.github/workflows/self-review.yml`;
   trim or cross-reference rather than exceeding it.
 - **Keep rationale single-sourced and timeless.** State nuanced rationale once (usually the
   README input table) and cross-reference it from other rows, `action.yml`, and workflow
