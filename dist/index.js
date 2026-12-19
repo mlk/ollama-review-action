@@ -36476,7 +36476,10 @@ async function run(deps = exports.defaultDeps) {
     else {
         deps.info('post_review is false - not posting to GitHub.');
         deps.info(body);
-        carriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        carriedFindings = reReviewedPaths
+            ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+            : [];
     }
     try {
         await deps.writeSummary(body);

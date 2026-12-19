@@ -758,11 +758,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   } else {
     deps.info('post_review is false - not posting to GitHub.');
     deps.info(body);
-    carriedFindings = await fetchCarriedInlineFindings(
+    const fetchedCarriedFindings = await fetchCarriedInlineFindings(
       octokit,
       pullRequest.number,
       MARKER_INLINE,
     );
+    carriedFindings = reReviewedPaths
+      ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
+      : [];
   }
 
   try {

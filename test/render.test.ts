@@ -666,16 +666,33 @@ describe('parseInlineSeverity', () => {
 });
 
 describe('parseInlineFinding', () => {
-  it('reconstructs a finding from a rendered comment', () => {
-    const original = finding({ title: 'Broken retry', body: 'Retries can loop.\n\nFix it.' });
-    const parsed = parseInlineFinding(renderFindingBody(original), 'src/other.ts', 4, 6);
+  it('reconstructs a finding from the released rendered comment format', () => {
+    const rendered =
+      '**🟡 `major` - Broken retry**\n\n' +
+      'Retries can loop.\n\nFix it.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const parsed = parseInlineFinding(rendered, 'src/other.ts', 4, 6);
 
-    assert.deepEqual(parsed, { ...original, path: 'src/other.ts', line: 4, end_line: 6 });
+    assert.deepEqual(parsed, {
+      path: 'src/other.ts',
+      line: 4,
+      end_line: 6,
+      severity: 'major',
+      title: 'Broken retry',
+      body: 'Retries can loop.\n\nFix it.',
+    });
   });
 
   it('stops at the suggestion block and marker when parsing the body', () => {
-    const original = finding({ suggestion: 'return false;' });
-    const parsed = parseInlineFinding(renderFindingBody(original), 'src/app.ts', 10);
+    const rendered =
+      '**🟡 `major` - Something is wrong**\n\n' +
+      'Here is why.\n\n' +
+      'Model-generated suggestion (review before applying):\n\n' +
+      '```suggest\nreturn false;\n```\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const parsed = parseInlineFinding(rendered, 'src/app.ts', 10);
 
     assert.equal(parsed?.body, 'Here is why.');
     assert.equal(parsed?.title, 'Something is wrong');

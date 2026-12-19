@@ -1603,6 +1603,14 @@ describe('run', () => {
     );
 
     assert.equal(recorded.created.length, 0);
+    assert.deepEqual(recorded.outputs, {
+      summary: '',
+      findings_count: 0,
+      comment_id: '',
+      budget_exhausted: 'false',
+      findings_json: '[]',
+      failed: 'false',
+    });
   });
 
   it('does not post when post_review is false', async () => {
@@ -2527,13 +2535,21 @@ describe('run', () => {
     });
 
     it('counts carried inline findings with post_review false on the main path', async () => {
+      const carriedFinding = {
+        path: 'src/other.ts',
+        line: 4,
+        severity: 'major',
+        title: 'old finding',
+        body: 'Still applies.',
+      };
       const seed = {
         issueComments: [previousSummary],
         reviewComments: [
           {
             id: 77,
-            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=major -->',
+            body: '**\u{1F7E1} `major` - old finding**\n\nStill applies.\n\n<!-- ollama-review-action:inline severity=major -->',
             path: 'src/other.ts',
+            line: 4,
             user: { login: 'bot' },
           },
         ],
@@ -2555,6 +2571,39 @@ describe('run', () => {
 
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [carriedFinding]);
+    });
+
+    it('ignores superseded inline comments on re-reviewed files when post_review is false', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `critical` - stale finding**\n\nSuperseded.\n\n<!-- ollama-review-action:inline severity=critical -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () => config({ failOn: 'critical', postReview: false }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.findings_json, '[]');
     });
 
     it('keeps skipped files from the full PR file list in Not reviewed during incremental runs', async () => {
@@ -2983,16 +3032,22 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 0);
-      assert.equal(recorded.outputs.failed, 'true');
-      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
-        {
-          path: 'src/other.ts',
-          line: 4,
-          severity: 'blocker',
-          title: 'old finding',
-          body: 'Still applies.',
-        },
-      ]);
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: JSON.stringify([
+          {
+            path: 'src/other.ts',
+            line: 4,
+            severity: 'blocker',
+            title: 'old finding',
+            body: 'Still applies.',
+          },
+        ]),
+        failed: 'true',
+      });
       assert.match(recorded.failures[0] ?? '', /blocker/);
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
     });
