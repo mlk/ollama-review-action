@@ -37721,30 +37721,252 @@ function isValidSuggestion(finding) {
     const expected = finding.end_line ? finding.end_line - finding.line + 1 : 1;
     return lines.length === expected && lines.every((line) => line.trim() !== '');
 }
-function renderFindingBody(finding) {
-    const parts = [];
-    parts.push(`**${severityEmoji(finding.severity)} \`${finding.severity}\` - ${finding.title}**`);
-    parts.push('');
-    if (finding.body) {
-        parts.push(finding.body);
-        parts.push('');
+const ACTION_MARKER_RE = /<!--\s*ollama-review-action:[\s\S]*?-->/gi;
+const ACTION_MARKER_PREFIX_RE = /<!--\s*ollama-review-action:/gi;
+function stripActionMarkers(text) {
+    return text.replace(ACTION_MARKER_RE, '').replace(ACTION_MARKER_PREFIX_RE, '');
+}
+function isEscapedAt(line, at) {
+    let slashes = 0;
+    while (at - slashes - 1 >= 0 && line[at - slashes - 1] === '\\') {
+        slashes += 1;
     }
-    if (finding.suggestion) {
-        if (isValidSuggestion(finding)) {
-            parts.push('```suggest');
-            parts.push(finding.suggestion.replace(/\n$/, ''));
-            parts.push('```');
+    return slashes % 2 === 1;
+}
+function findCodeSpanRanges(line) {
+    const ranges = [];
+    let index = 0;
+    while (index < line.length) {
+        if (line[index] !== '`') {
+            index += 1;
+            continue;
+        }
+        let ticks = 1;
+        while (line[index + ticks] === '`') {
+            ticks += 1;
+        }
+        if (isEscapedAt(line, index)) {
+            index += ticks;
+            continue;
+        }
+        let close = -1;
+        let search = index + ticks;
+        for (;;) {
+            const candidate = line.indexOf('`'.repeat(ticks), search);
+            if (candidate === -1) {
+                break;
+            }
+            let runEnd = candidate;
+            while (line[runEnd] === '`') {
+                runEnd += 1;
+            }
+            if (runEnd - candidate === ticks && !isEscapedAt(line, candidate)) {
+                close = candidate;
+                break;
+            }
+            search = runEnd;
+        }
+        if (close !== -1) {
+            ranges.push([index, close + ticks]);
+            index = close + ticks;
         }
         else {
-            parts.push('Suggested change:');
+            index += ticks;
+        }
+    }
+    return ranges;
+}
+function escapeMarkdownLabel(text) {
+    return text.replace(/[\\![\]]/g, '\\$&');
+}
+function escapeTrailingBangBeforeLink(result) {
+    if (!result.endsWith('!')) {
+        return result;
+    }
+    let slashes = 0;
+    for (let at = result.length - 2; at >= 0 && result[at] === '\\'; at -= 1) {
+        slashes += 1;
+    }
+    if (slashes % 2 === 1) {
+        return result;
+    }
+    return `${result.slice(0, -1)}\\!`;
+}
+function neutralizeImagesInLine(line) {
+    const ranges = findCodeSpanRanges(line);
+    let rangeIndex = 0;
+    let result = '';
+    let index = 0;
+    while (index < line.length) {
+        while (rangeIndex < ranges.length && ranges[rangeIndex][1] <= index) {
+            rangeIndex += 1;
+        }
+        const range = ranges[rangeIndex];
+        if (range && index === range[0]) {
+            result += line.slice(range[0], range[1]);
+            index = range[1];
+            rangeIndex += 1;
+            continue;
+        }
+        if (line[index] === '!' && line[index + 1] === '[') {
+            const inline = /^!\[([^\]]*)\]\(([^)\n]+)\)/.exec(line.slice(index));
+            if (inline) {
+                const alt = inline[1] ? `image: ${escapeMarkdownLabel(inline[1])}` : 'image';
+                result = escapeTrailingBangBeforeLink(result);
+                result += `[${alt}](${inline[2]})`;
+                index += inline[0].length;
+                continue;
+            }
+            const reference = /^!\[([^\]]*)\]\[([^\]]*)\]/.exec(line.slice(index));
+            if (reference) {
+                const alt = reference[1] ? `image: ${escapeMarkdownLabel(reference[1])}` : 'image';
+                result = escapeTrailingBangBeforeLink(result);
+                result += `[${alt}][${escapeMarkdownLabel(reference[2] ?? '')}]`;
+                index += reference[0].length;
+                continue;
+            }
+            // Escape any other `![` so shortcut references and nested-bracket
+            // images cannot slip through as images.
+            result += '!\\[';
+            index += 2;
+            continue;
+        }
+        result += line[index];
+        index += 1;
+    }
+    return result;
+}
+function neutralizeExternalImages(text) {
+    const lines = text.split('\n');
+    let fence;
+    let buffer = [];
+    const output = [];
+    const flush = () => {
+        if (buffer.length === 0) {
+            return;
+        }
+        const segment = escapeUnclosedHtmlComments(buffer.join('\n'))
+            .replace(/<img\b[\s\S]*?>/gi, '[image removed]')
+            .replace(/<img\b/gi, '&lt;img');
+        for (const line of segment.split('\n')) {
+            output.push(neutralizeImagesInLine(line));
+        }
+        buffer = [];
+    };
+    for (const line of lines) {
+        if (!fence) {
+            const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+            if (open?.[1] && !(open[1][0] === '`' && (open[2] ?? '').includes('`'))) {
+                flush();
+                fence = open[1];
+                output.push(line);
+                continue;
+            }
+            buffer.push(line);
+            continue;
+        }
+        output.push(line);
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+        if (close?.[1] && close[1][0] === fence[0] && close[1].length >= fence.length) {
+            fence = undefined;
+        }
+    }
+    flush();
+    if (fence !== undefined) {
+        output.push(fence);
+    }
+    return output.join('\n');
+}
+function escapeUnclosedHtmlComments(text) {
+    const mask = new Uint8Array(text.length);
+    let lineStart = 0;
+    for (const line of text.split('\n')) {
+        for (const [start, end] of findCodeSpanRanges(line)) {
+            mask.fill(1, lineStart + start, lineStart + end);
+        }
+        lineStart += line.length + 1;
+    }
+    let result = '';
+    let index = 0;
+    while (index < text.length) {
+        if (!mask[index] && text.startsWith('<!--', index)) {
+            let close = -1;
+            let search = index + 4;
+            while (search < text.length) {
+                const candidate = text.indexOf('-->', search);
+                if (candidate === -1) {
+                    break;
+                }
+                if (!mask[candidate]) {
+                    close = candidate;
+                    break;
+                }
+                search = candidate + 3;
+            }
+            if (close === -1) {
+                result += '&lt;!--';
+                index += 4;
+            }
+            else {
+                result += text.slice(index, close + 3);
+                index = close + 3;
+            }
+            continue;
+        }
+        if (mask[index]) {
+            let end = index;
+            while (end < text.length && mask[end]) {
+                end += 1;
+            }
+            result += text.slice(index, end);
+            index = end;
+            continue;
+        }
+        result += text[index];
+        index += 1;
+    }
+    return result;
+}
+/** Sanitises model-generated text before it is embedded in markdown comments. */
+function sanitizeModelText(text) {
+    return neutralizeExternalImages(stripActionMarkers(text));
+}
+function codeFenceFor(content, language) {
+    // CommonMark accepts longer backtick fences with the same info string; a
+    // fence longer than any run in the content cannot be closed early by it.
+    const runs = content.match(/`+/g) ?? [];
+    const fence = '`'.repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
+    return [`${fence}${language}`, content.replace(/\n$/, ''), fence];
+}
+function renderFindingBody(finding) {
+    const parts = [];
+    const severity = (0, types_1.isSeverity)(finding.severity) ? finding.severity : 'minor';
+    const title = sanitizeModelText(finding.title);
+    const bodyText = sanitizeModelText(finding.body);
+    const suggestion = finding.suggestion ? stripActionMarkers(finding.suggestion) : undefined;
+    parts.push(`**${severityEmoji(severity)} \`${severity}\` - ${title}**`);
+    parts.push('');
+    if (bodyText) {
+        parts.push(bodyText);
+        parts.push('');
+    }
+    if (suggestion) {
+        const renderedFinding = { ...finding, severity, suggestion };
+        if (isValidSuggestion(renderedFinding)) {
+            parts.push('Model-generated suggestion (review before applying):');
             parts.push('');
-            parts.push('```');
-            parts.push(finding.suggestion.replace(/\n$/, ''));
-            parts.push('```');
+            parts.push(...codeFenceFor(suggestion, 'suggest'));
+        }
+        else {
+            parts.push('Suggested change: model-generated; review before applying.');
+            parts.push('');
+            parts.push(...codeFenceFor(suggestion, 'text'));
         }
         parts.push('');
     }
-    parts.push(`${exports.MARKER_INLINE} severity=${finding.severity} -->`);
+    parts.push('<sub>Model-generated finding - verify against the diff before acting.</sub>');
+    parts.push('');
+    parts.push(`${exports.MARKER_INLINE} severity=${severity} -->`);
     return parts.join('\n').trimEnd();
 }
 const INLINE_SEVERITY_RE = /<!--\s*ollama-review-action:inline[^>]*?\bseverity=(blocker|critical|major|minor|nit)\b/;
@@ -37889,7 +38111,7 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
     lines.push('');
     lines.push('## Ollama review');
     lines.push('');
-    lines.push(summary);
+    lines.push(sanitizeModelText(summary));
     lines.push('');
     if (options.incremental) {
         const { since, files } = options.incremental;
@@ -37900,9 +38122,13 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         lines.push('### Other observations');
         lines.push('');
         for (const finding of preparedUnanchored.findings) {
-            lines.push(`- **\`${finding.severity}\`** ${finding.title} - \`${finding.path}\` (line ${finding.line})`);
-            if (finding.body) {
-                lines.push(`  ${finding.body.replace(/\n+/g, ' ')}`);
+            const severity = (0, types_1.isSeverity)(finding.severity) ? finding.severity : 'minor';
+            const title = sanitizeModelText(finding.title);
+            const body = sanitizeModelText(finding.body.replace(/\n+/g, ' '));
+            const path = sanitizeModelText(finding.path);
+            lines.push(`- **\`${severity}\`** ${title} - \`${path}\` (line ${finding.line})`);
+            if (body) {
+                lines.push(`  ${body.replace(/\n+/g, ' ')}`);
             }
         }
         lines.push('');
@@ -37936,7 +38162,7 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
     }
     const format = (value) => value.toLocaleString('en-US');
     const footer = [
-        `Reviewed with \`${model}\` - ${findings.length} finding${findings.length === 1 ? '' : 's'}.`,
+        `Model-generated review with \`${model}\` - ${findings.length} finding${findings.length === 1 ? '' : 's'}.`,
     ];
     if (usage) {
         footer.push(`${format(usage.totalTokens)} tokens (${format(usage.promptTokens)} in / ${format(usage.completionTokens)} out)`);
