@@ -165,12 +165,13 @@ before pushing:
   since the last review) re-emit the active carried state in `findings_json` and
   set `failed` from that re-evaluation instead of the neutral `false` - carried inline
   findings reconstructed from posted comments plus persisted unanchored findings from the
-  summary marker - so a downstream gate still sees them on reopen or re-run. Carried state is
-  as defined under `findings_json` in the README Outputs table; with `post_review: false`,
-  carried findings exclude paths re-reviewed this run for both `findings_json` and `fail_on`.
-  If the currently pinned release leaves outputs unset on a skip path, document that in the
-  README's Outputs table and make the next pins PR remove the note - do not add new unset
-  paths.
+  summary marker - so a downstream gate still sees them on reopen or re-run. The draft skip is
+  exempt: it emits neutral outputs and does not re-evaluate the gate - a draft cannot merge,
+  and the next `ready_for_review` run performs a full review. Carried state is as defined under
+  `findings_json` in the README Outputs table; with `post_review: false`, carried findings
+  exclude paths re-reviewed this run for both `findings_json` and `fail_on`. If the currently
+  pinned release leaves outputs unset on a skip path, document that in the README's Outputs
+  table and make the next pins PR remove the note - do not add new unset paths.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any
   banner claiming work is starting. Log each failure once, at the point that decides the
   fallback. Say whether this run or the next run falls back, and name the actual
@@ -186,10 +187,12 @@ before pushing:
   comments. Avoid time-bound claims such as "the pinned SHA predates X" that will become
   false after the next pins PR; state the lasting reason instead. The exceptions are the
   pinned-release behavioral caveats described under the early-return bullet above (for example
-  the Outputs-table note about unset outputs) and the `pins PR` example-update markers described
-  under release step 2: both are time-bound by design and are removed by the pins PR, per step
-  2. When documenting a guard or workaround, include every condition needed to change it and the
-  tradeoff (for example, model spend versus starting a runner, especially under
+  the Outputs-table note about unset outputs), the `pins PR` example-update markers described
+  under release step 2, and temporary caveats that name the tracked issue and the PR that will
+  remove them (for example the issue-#45 README-scope caveat under "Declare and scope every
+  action output"); the first two are removed by the pins PR per step 2, the last by its named
+  PR. When documenting a guard or workaround, include every condition needed to change it and
+  the tradeoff (for example, model spend versus starting a runner, especially under
   `pull_request_target`).
 - **Do not leave dead exports or dead result fields.** Exports and fields must have a
   production caller or a purpose beyond tests. `npm run check:dead-exports` fails on exports
@@ -240,7 +243,8 @@ does), so write rules the same way you want code and README claims written:
 - Reference numbered release steps instead of paraphrasing them.
 - Follow "Keep rationale single-sourced and timeless" under Review-proof: avoid time-bound
   standing rules.
-- An unavoidable temporary caveat names its removal step (release step 2, the pins PR).
+- An unavoidable temporary caveat names its removal step (release step 2, the pins PR, or the
+  tracked issue and PR that will remove it).
 - If a new convention creates an immediate requirement for the repository (for example a README
   note about behavior missing from the currently pinned release), satisfy it in the same PR.
 - If that is genuinely not possible, open a follow-up issue, link it from the PR description, and
