@@ -142,7 +142,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `summary` | The overall review summary. |
 | `findings_count` | Number of findings posted as inline comments. |
 | `comment_id` | ID of the pull request comment holding the review summary. |
-| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Draft skips do not gate; unreadable state fails closed when `fail_on` is set. |
+| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Unreadable state fails closed when `fail_on` is set; draft skips re-evaluate the gate against carried findings. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
 | `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments); no-ops do too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay posted; warn on drop or body truncation. Unset until pins PR. |
 
@@ -204,7 +204,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review posts first; the job fails if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips (`review_drafts: false`) do not gate: drafts cannot merge, but the skip's green run is the head SHA's required status check once ready - without `ready_for_review` in the trigger (and no later push) the gate passes with no ready-state review, so keep that type. The next non-draft run reviews files changed since the last review (or the full diff) and re-evaluates current/carried findings. Combine with a required status check to block merges.
+The review posts first; the job fails if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips re-evaluate the gate against carried findings and re-emit them in `findings_json`. Keep `ready_for_review` in every trigger whose PRs can turn ready: without it (and no later push), a draft-push workflow (no job-level `draft == false` guard) leaves the skip run as the head SHA's status check with no ready-state review; with the guard, the check stays unsatisfied until a run. Combine with a required status check to block merges.
 
 ## Review profiles
 

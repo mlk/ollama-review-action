@@ -36135,14 +36135,6 @@ async function run(deps = exports.defaultDeps) {
     };
     const pullRequest = await (0, github_2.getPullRequestContext)(octokit);
     deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
-    if (pullRequest.draft && !config.reviewDrafts) {
-        deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
-        setNeutralOutputs();
-        deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-        applyFailGate([]);
-        return;
-    }
-    deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
     let previous;
     let previousLoaded = false;
     let previousError;
@@ -36176,6 +36168,14 @@ async function run(deps = exports.defaultDeps) {
             : [];
         applyFailGate([...carried, ...unanchoredCandidates]);
     };
+    if (pullRequest.draft && !config.reviewDrafts) {
+        deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
+        setNeutralOutputs();
+        deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
+        await applyCarriedGate();
+        return;
+    }
+    deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
     const files = await (0, github_2.fetchChangedFiles)(octokit, pullRequest.number);
     if (files.length === 0) {
         deps.info('No changed files to review.');

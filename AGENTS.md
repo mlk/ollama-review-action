@@ -147,9 +147,9 @@ before pushing:
   restructuring tracked in issue #45, complete the README per-path output scopes there -
   including `findings_json`'s draft/skip, unreadable-persisted-state, early-exit (no changed
   files, nothing reviewable, no reviewable file changed), and `post_review: false` filter
-  scopes, the `failed` fail-closed/draft-skip scopes, and the remaining outputs - and remove
-  this pending note in the PR that closes issue #45 without exceeding the `context_max_chars`
-  budget.
+  scopes, the `failed` no-op/early-exit re-evaluation scope (a no-op with carried findings
+  above `fail_on` sets `failed=true`), and the remaining outputs - and remove this pending
+  note in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
   stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
   of the JSON), not JS string length - UTF-16 code units undercount surrogate-pair content by
@@ -177,16 +177,15 @@ before pushing:
   - no changed files in the pull request;
   - nothing reviewable left after skipping: every changed file was missing a patch, deleted,
     had zero reviewable lines, was excluded, or was over `max_files`;
-  - no reviewable file changed since the last review.
-  Draft skips do not gate: they emit neutral outputs, leave the recorded baseline untouched (so
-  draft-period changes are not skipped later), and do not re-evaluate the gate - drafts cannot
-  merge, but the skip's green run remains the head SHA's status check after the PR is marked
-  ready, so a trigger without `ready_for_review` (and no later push) satisfies a required
-  status check with no ready-state review; keep `ready_for_review` in every trigger whose pull
-  requests can turn from draft to ready (including the `pull_request_target` example under
-  "Pull requests from forks"). The next non-draft run (a job-level `draft == false` guard only
-  blocks draft runner starts) reviews files changed since the recorded baseline (or the full
-  diff if none) and re-evaluates the gate against current and carried findings.
+  - no reviewable file changed since the last review;
+  - a draft skip under `review_drafts: false`: it leaves the recorded baseline untouched and
+    keeps the draft-skip summary, but re-emits carried state and re-evaluates the gate.
+  Draft skips leave the recorded baseline untouched so draft-period changes are re-reviewed
+  after the PR is marked ready. Keep `ready_for_review` in every trigger whose pull requests
+  can turn from draft to ready (including the `pull_request_target` example under "Pull
+  requests from forks"): without it and no later push, a workflow that runs on draft pushes
+  (no job-level `draft == false` guard) leaves the skip run as the head SHA's status check with
+  no ready-state review; with the guard, the check stays unsatisfied until a run.
   An early return whose persisted state cannot be read does not re-emit carried findings: the
   gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
   set - see "Blocking a pull request" in the README. Carried state is as defined under
