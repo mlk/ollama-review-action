@@ -141,9 +141,10 @@ before pushing:
   skipped/budget-exhausted files, and trimming). Document the authoritative gate (`fail_on` /
   `failed`) and any omissions next to every downstream example.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
-  stay within platform limits (Linux ~128 KiB per value, Windows ~32K characters), measured
-  after JSON serialization; test escape-dense and surrogate-pair content on each path that
-  emits the output.
+  stay within the Linux per-value limit (~128 KiB), measured after JSON serialization; the
+  Windows ~32K-character limit is not always met, so the README documents gating on a file
+  there - do not raise the bound past the Linux limit. Test escape-dense and surrogate-pair
+  content on each path that emits the output.
 - **Keep the PR description in sync with the change.** Its size bounds, scope claims, and test
   list must match the code and README; update it whenever review fixes change behavior.
 - **Every early return must leave persisted state consistent and outputs defined.** If a run
@@ -152,10 +153,11 @@ before pushing:
   the baseline moves, even if there is nothing new to review. A skip/early-return path must
   set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
   `comment_id=''`, `failed=false`, `findings_json='[]'`), and its tests must pin the full
-  outputs object. Exception: no-op and early-return paths that re-apply the carried gate
-  re-emit the active carried state in `findings_json` - carried inline findings reconstructed
-  from posted comments plus persisted unanchored findings from the summary marker - so a
-  downstream gate still sees them on reopen or re-run. Incremental runs carry inline findings
+  outputs object. Exception: the no-op and early-exit paths that re-evaluate `fail_on` against
+  carried findings (no changed files, nothing left after filtering, unchanged head, no
+  reviewed file changed) re-emit the active carried state in `findings_json` - carried inline
+  findings reconstructed from posted comments plus persisted unanchored findings from the
+  summary marker - so a downstream gate still sees them on reopen or re-run. Incremental runs carry inline findings
   from non-re-reviewed files; a full review does not carry earlier inline comments; with
   `post_review: false`, carried findings exclude paths re-reviewed this run for both
   `findings_json` and `fail_on`. If the currently pinned release leaves outputs unset on a skip
