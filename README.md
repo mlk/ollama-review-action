@@ -144,11 +144,14 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of the findings collected in this run (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Always valid JSON, `[]` when there are no findings, and emitted even with `post_review: false`. Bounded to 1 MB; if a run exceeds that, lowest-severity findings are dropped until it fits and a warning is logged. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 1 MB: lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. |
 
-On the currently pinned release, `findings_json` is not set; the next pins PR removes this note.
 
 ### Using `findings_json` downstream
+
+<!-- pins PR: rewrite the findings_json gate below for the release that sets this output -->
+
+On the currently pinned release, `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR moves the pin, at which point the gate becomes active.
 
 ```yaml
 jobs:
@@ -175,6 +178,8 @@ jobs:
             if (blocking) process.exit(1);
           '
 ```
+
+This gate only sees findings from the current run. On incremental runs, findings already posted on files that were not re-reviewed are not included - set `incremental: false` if the gate must see every finding on the pull request.
 
 
 ## Blocking a pull request

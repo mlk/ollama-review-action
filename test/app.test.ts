@@ -778,6 +778,41 @@ describe('run', () => {
     ]);
   });
 
+  it('includes unanchored findings with their claimed line in findings_json', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Unanchored finding.',
+              findings: [
+                {
+                  path: 'src/not-in-diff.ts',
+                  line: 77,
+                  severity: 'critical',
+                  title: 'Off diff',
+                  body: 'Not in the diff.',
+                },
+              ],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/not-in-diff.ts',
+        line: 77,
+        severity: 'critical',
+        title: 'Off diff',
+        body: 'Not in the diff.',
+      },
+    ]);
+  });
+
   it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
     const findings = Array.from({ length: 120 }, (_, index) => ({
       path: 'src/app.ts',

@@ -180,7 +180,7 @@ function serializeFindingsJson(
   }
 
   warn(
-    `findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming lowest-severity findings to fit.`,
+    `findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming findings to fit (dropping lowest-severity entries first, truncating a single oversized body if needed).`,
   );
   const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
   const removalOrder = [...entries].sort(

@@ -36062,7 +36062,7 @@ function serializeFindingsJson(findings, warn) {
     if (total <= MAX_FINDINGS_JSON_BYTES) {
         return JSON.stringify(entries);
     }
-    warn(`findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming lowest-severity findings to fit.`);
+    warn(`findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming findings to fit (dropping lowest-severity entries first, truncating a single oversized body if needed).`);
     const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
     const removalOrder = [...entries].sort((left, right) => types_1.SEVERITIES.indexOf(left.severity) - types_1.SEVERITIES.indexOf(right.severity) ||
         (indexByEntry.get(right) ?? 0) - (indexByEntry.get(left) ?? 0));
