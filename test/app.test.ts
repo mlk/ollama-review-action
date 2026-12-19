@@ -932,7 +932,7 @@ describe('run', () => {
     assert.equal(inlineComments.length, findings.length);
     assert.ok(
       inlineComments.some((call) =>
-        String(call.body).includes(`Finding ${findings.indexOf(dropped)}`),
+        new RegExp(`Finding ${findings.indexOf(dropped)}\\b`).test(String(call.body)),
       ),
     );
   });
@@ -2925,6 +2925,32 @@ describe('run', () => {
       assert.ok(!recorded.deleted.some((call) => call.comment_id === 77));
     });
 
+    it('bounds findings_json re-emitted on a no-op and logs a warning', async () => {
+      const hugeComment = (id: number) => ({
+        id,
+        body: `**\u{1F534} \`critical\` - Huge ${id}**\n\n${'x'.repeat(60_000)}\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->`,
+        path: `src/file-${id}.ts`,
+        line: 4,
+        user: { login: 'bot' },
+      });
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase} -->\n## Ollama review\n`,
+          },
+        ],
+        reviewComments: [hugeComment(77), hugeComment(78)],
+      };
+
+      await run(deps(recorded, { info: () => {} }, twoFiles, {}, seed));
+
+      const raw = String(recorded.outputs.findings_json);
+      assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+      assert.ok(JSON.parse(raw).length >= 1);
+      assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+    });
+
     it('preserves end_line for carried multi-line inline comments', async () => {
       const seed = {
         issueComments: [previousSummary],
@@ -3075,6 +3101,38 @@ describe('run', () => {
         content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
       }),
     };
+
+    it('does not carry earlier inline comments on a full review, even for skipped files', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          carriedComment('critical'),
+          { ...carriedComment('critical'), id: 78 },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () =>
+              config({
+                failOn: 'critical',
+                incremental: false,
+                excludePaths: ['src/other.ts'],
+              }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id).sort(), [77, 78]);
+    });
 
     it('fails the gate on a carried-over finding even with nothing new to report', async () => {
       const seed = {
