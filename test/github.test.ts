@@ -812,6 +812,62 @@ describe('replaceInlineComments', () => {
     assert.equal(state.created.length, 1);
   });
 
+  it('does not re-reply to a thread already marked as fixed', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: 'thread-11',
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      { databaseId: 11, body: 'old' },
+                      { databaseId: 12, body: 'This finding appears to be fixed.\n\n<!-- ollama-review-action:appears-fixed -->' },
+                    ],
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.resolvedCount, 0);
+    assert.equal(state.replies.length, 0);
+  });
+
   it('reopens a resolved thread when its finding re-appears', async () => {
     const state = emptyState();
     const body =

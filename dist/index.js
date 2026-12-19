@@ -37100,6 +37100,8 @@ async function upsertSummaryComment(octokit, pullNumber, body, marker) {
 }
 /** Line distance within which a previous finding is considered the same location. */
 const MATCH_LINE_TOLERANCE = 5;
+/** Hidden marker appended to the fallback "appears fixed" reply. */
+const FIXED_REPLY_MARKER = '<!-- ollama-review-action:appears-fixed -->';
 function normalizedTitle(title) {
     return title.toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
@@ -37155,7 +37157,7 @@ const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: In
           id
           isResolved
           comments(first: 50) {
-            nodes { databaseId }
+            nodes { databaseId body }
           }
         }
         pageInfo { hasNextPage endCursor }
@@ -37190,8 +37192,13 @@ async function threadIdsForComments(octokit, owner, repo, pullNumber) {
             }));
             const threads = result?.repository?.pullRequest?.reviewThreads;
             for (const thread of threads?.nodes ?? []) {
+                const replied = (thread.comments?.nodes ?? []).some((comment) => comment.body?.includes(FIXED_REPLY_MARKER));
                 for (const comment of thread.comments?.nodes ?? []) {
-                    map.set(comment.databaseId, { id: thread.id, isResolved: thread.isResolved });
+                    map.set(comment.databaseId, {
+                        id: thread.id,
+                        isResolved: thread.isResolved,
+                        replied,
+                    });
                 }
             }
             const pageInfo = threads?.pageInfo;
@@ -37237,7 +37244,7 @@ async function handleStaleComment(octokit, owner, repo, pullNumber, comment, thr
             repo,
             pull_number: pullNumber,
             comment_id: comment.id,
-            body: 'This finding appears to be fixed.',
+            body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
         });
         return 'replied';
     }
@@ -37275,6 +37282,7 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         ? await threadIdsForComments(octokit, owner, repo, pullNumber)
         : new Map();
     const reused = new Set();
+    const resolvedThisRun = new Set();
     let resolvedCount = 0;
     for (const previousComment of stale) {
         const thread = threadIds.get(previousComment.id);
@@ -37303,12 +37311,16 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             }
             continue;
         }
-        if (thread?.isResolved) {
-            // Already handled on a previous run; leave it alone.
+        if (thread?.isResolved || thread?.replied || (thread && resolvedThisRun.has(thread.id))) {
+            // Already handled on a previous run (or by a sibling comment sharing
+            // this thread); leave it alone.
             continue;
         }
         const status = await handleStaleComment(octokit, owner, repo, pullNumber, previousComment, thread?.id);
         if (status === 'resolved') {
+            if (thread) {
+                resolvedThisRun.add(thread.id);
+            }
             resolvedCount += 1;
         }
     }
@@ -37338,7 +37350,7 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         await octokit.rest.pulls.createReviewComment(payload);
         posted += 1;
     }
-    (0, core_1.info)(`Posted ${posted} inline comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`);
+    (0, core_1.info)(`Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`);
     return { posted, carriedFindings, resolvedCount };
 }
 /**

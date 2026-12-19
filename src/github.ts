@@ -342,12 +342,15 @@ export interface ReplaceInlineCommentsResult {
   posted: number;
   /** Findings reconstructed from kept comments whose path is outside `onlyPaths`. */
   carriedFindings: Finding[];
-  /** Number of previous findings handled (resolved or replied to) this run. */
+  /** Number of previous findings whose review threads were resolved via GraphQL this run. */
   resolvedCount: number;
 }
 
 /** Line distance within which a previous finding is considered the same location. */
 const MATCH_LINE_TOLERANCE = 5;
+
+/** Hidden marker appended to the fallback "appears fixed" reply. */
+const FIXED_REPLY_MARKER = '<!-- ollama-review-action:appears-fixed -->';
 
 function normalizedTitle(title: string): string {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -429,7 +432,7 @@ const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: In
           id
           isResolved
           comments(first: 50) {
-            nodes { databaseId }
+            nodes { databaseId body }
           }
         }
         pageInfo { hasNextPage endCursor }
@@ -453,6 +456,7 @@ const UNRESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
 interface ThreadInfo {
   id: string;
   isResolved: boolean;
+  replied: boolean;
 }
 
 async function threadIdsForComments(
@@ -481,7 +485,7 @@ async function threadIdsForComments(
               nodes?: Array<{
                 id: string;
                 isResolved: boolean;
-                comments?: { nodes?: Array<{ databaseId: number }> };
+                comments?: { nodes?: Array<{ databaseId: number; body?: string | null }> };
               }>;
               pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
             };
@@ -490,8 +494,15 @@ async function threadIdsForComments(
       };
       const threads = result?.repository?.pullRequest?.reviewThreads;
       for (const thread of threads?.nodes ?? []) {
+        const replied = (thread.comments?.nodes ?? []).some((comment) =>
+          comment.body?.includes(FIXED_REPLY_MARKER),
+        );
         for (const comment of thread.comments?.nodes ?? []) {
-          map.set(comment.databaseId, { id: thread.id, isResolved: thread.isResolved });
+          map.set(comment.databaseId, {
+            id: thread.id,
+            isResolved: thread.isResolved,
+            replied,
+          });
         }
       }
       const pageInfo = threads?.pageInfo;
@@ -546,7 +557,7 @@ async function handleStaleComment(
       repo,
       pull_number: pullNumber,
       comment_id: comment.id,
-      body: 'This finding appears to be fixed.',
+      body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
     });
     return 'replied';
   } catch (error) {
@@ -606,6 +617,7 @@ export async function replaceInlineComments(
     ? await threadIdsForComments(octokit, owner, repo, pullNumber)
     : new Map<number, ThreadInfo>();
   const reused = new Set<number>();
+  const resolvedThisRun = new Set<string>();
   let resolvedCount = 0;
 
   for (const previousComment of stale) {
@@ -634,8 +646,9 @@ export async function replaceInlineComments(
       }
       continue;
     }
-    if (thread?.isResolved) {
-      // Already handled on a previous run; leave it alone.
+    if (thread?.isResolved || thread?.replied || (thread && resolvedThisRun.has(thread.id))) {
+      // Already handled on a previous run (or by a sibling comment sharing
+      // this thread); leave it alone.
       continue;
     }
     const status = await handleStaleComment(
@@ -647,6 +660,9 @@ export async function replaceInlineComments(
       thread?.id,
     );
     if (status === 'resolved') {
+      if (thread) {
+        resolvedThisRun.add(thread.id);
+      }
       resolvedCount += 1;
     }
   }
@@ -679,7 +695,7 @@ export async function replaceInlineComments(
   }
 
   info(
-    `Posted ${posted} inline comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`,
+    `Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`,
   );
   return { posted, carriedFindings, resolvedCount };
 }
