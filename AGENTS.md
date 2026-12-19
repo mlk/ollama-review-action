@@ -98,13 +98,13 @@ Examples in `README.md` and `.github/workflows/self-review.yml` must stay valid 
 currently pinned release: never pass inputs or rely on behavior that the pinned SHA does not
 have. When an example needs a newer release, leave the current valid example in place and mark
 the deferred update next to it: an HTML comment in Markdown prose outside any code fence, for
-example `<!-- pins PR: rewrite for review_drafts -->`, or a YAML comment in
-`.github/workflows/self-review.yml`, for example `# pins PR: rewrite for review_drafts`. The next
+example `<!-- pins PR: rewrite for <input> -->`, or a YAML comment in
+`.github/workflows/self-review.yml`, for example `# pins PR: rewrite for <input>`. The next
 pins PR (step 2 above) applies the deferred update and removes the marker. Find pending updates
 with:
 
 ```bash
-grep -n 'pins PR:' README.md .github/workflows/self-review.yml
+grep -n -e '<!-- pins PR:' -e '# pins PR:' README.md .github/workflows/self-review.yml
 ```
 
 ### Coverage is a floor, not a target
