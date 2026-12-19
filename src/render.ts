@@ -595,7 +595,7 @@ export function renderSummaryBody(
 
   if (options.resolvedCount) {
     lines.push(
-      `_Resolved ${options.resolvedCount} previously reported finding${options.resolvedCount === 1 ? '' : 's'} that no longer reproduce${options.resolvedCount === 1 ? 's' : ''}._`,
+      `_Resolved ${options.resolvedCount} previously reported review thread${options.resolvedCount === 1 ? '' : 's'} that this run could not re-confirm._`,
     );
     lines.push('');
   }

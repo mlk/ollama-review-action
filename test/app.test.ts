@@ -2175,7 +2175,7 @@ describe('run', () => {
       await run(deps(recorded, { chat }, twoFiles, {}, seed));
 
       const body = String(recorded.updated[0]?.body);
-      assert.match(body, /Resolved 1 previously reported finding/);
+      assert.match(body, /Resolved 1 previously reported review thread/);
       assert.ok(recorded.graphqlCalls.some((call) => call.query.includes('resolveReviewThread')));
     });
 

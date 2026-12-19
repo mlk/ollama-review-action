@@ -37278,6 +37278,11 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
     carriedFindings = kept
         .map(carriedFindingFromComment)
         .filter((finding) => finding !== undefined);
+    const repliedIds = new Set(previous
+        .filter((comment) => comment.in_reply_to_id !== undefined &&
+        comment.in_reply_to_id !== null &&
+        comment.body?.includes(FIXED_REPLY_MARKER))
+        .map((comment) => comment.in_reply_to_id));
     const threadIds = stale.length > 0
         ? await threadIdsForComments(octokit, owner, repo, pullNumber)
         : new Map();
@@ -37311,7 +37316,10 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             }
             continue;
         }
-        if (thread?.isResolved || thread?.replied || (thread && resolvedThisRun.has(thread.id))) {
+        if (thread?.isResolved ||
+            thread?.replied ||
+            repliedIds.has(previousComment.id) ||
+            (thread && resolvedThisRun.has(thread.id))) {
             // Already handled on a previous run (or by a sibling comment sharing
             // this thread); leave it alone.
             continue;
@@ -38507,7 +38515,7 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
         lines.push('');
     }
     if (options.resolvedCount) {
-        lines.push(`_Resolved ${options.resolvedCount} previously reported finding${options.resolvedCount === 1 ? '' : 's'} that no longer reproduce${options.resolvedCount === 1 ? 's' : ''}._`);
+        lines.push(`_Resolved ${options.resolvedCount} previously reported review thread${options.resolvedCount === 1 ? '' : 's'} that this run could not re-confirm._`);
         lines.push('');
     }
     if (preparedUnanchored.findings.length > 0) {

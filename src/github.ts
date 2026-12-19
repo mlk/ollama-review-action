@@ -585,6 +585,7 @@ export async function replaceInlineComments(
     original_line?: number | null;
     start_line?: number | null;
     original_start_line?: number | null;
+    in_reply_to_id?: number | null;
     user?: { login?: string } | null;
   }> = [];
 
@@ -612,6 +613,17 @@ export async function replaceInlineComments(
   carriedFindings = kept
     .map(carriedFindingFromComment)
     .filter((finding): finding is Finding => finding !== undefined);
+
+  const repliedIds = new Set(
+    previous
+      .filter(
+        (comment) =>
+          comment.in_reply_to_id !== undefined &&
+          comment.in_reply_to_id !== null &&
+          comment.body?.includes(FIXED_REPLY_MARKER),
+      )
+      .map((comment) => comment.in_reply_to_id as number),
+  );
 
   const threadIds = stale.length > 0
     ? await threadIdsForComments(octokit, owner, repo, pullNumber)
@@ -646,7 +658,12 @@ export async function replaceInlineComments(
       }
       continue;
     }
-    if (thread?.isResolved || thread?.replied || (thread && resolvedThisRun.has(thread.id))) {
+    if (
+      thread?.isResolved ||
+      thread?.replied ||
+      repliedIds.has(previousComment.id) ||
+      (thread && resolvedThisRun.has(thread.id))
+    ) {
       // Already handled on a previous run (or by a sibling comment sharing
       // this thread); leave it alone.
       continue;

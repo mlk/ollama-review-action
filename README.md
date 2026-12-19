@@ -190,7 +190,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried inline findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review drops them (deleted if `post_review: true`). Strict gates should check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried inline findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review resolves them (or replies "appears fixed"). Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request
@@ -266,7 +266,7 @@ Before posting, model output is sanitised: action markers are stripped, external
 On a `synchronize` event the action does not blindly re-review the whole pull request. It records the head commit SHA and the merge base of the base...head comparison it reviewed in the sticky summary comment, and on the next run compares them against the current head and merge base:
 
 - Files that changed since that commit are re-reviewed; the rest keep the findings from the previous review.
-- Inline comments on non-re-reviewed files remain. On re-reviewed files, findings that still reproduce keep their comment, and stale threads are resolved (or replied to with an "appears fixed" note); the summary reports how many were resolved.
+- Inline comments on non-re-reviewed files remain. On re-reviewed files, findings that still reproduce keep their comment (a matched finding in a resolved thread is reopened), and stale threads are resolved (or replied to with an "appears fixed" note); the summary reports how many were resolved.
 - If the branch history was rewritten (a force-push or rebase), or the comparison fails for any reason, the action logs why and falls back to a full review instead of erroring.
 - If the merge base moved in a way that invalidates the baseline - the old merge base is no longer an ancestor of the new one (the base was force-pushed, rebased, or the pull request was retargeted to an unrelated base) - the action logs why and falls back to a full review. A retarget to a base whose merge base still descends from the old one continues incrementally, re-reviewing files changed in either the merge-base delta or the head delta.
 - A base that only advanced normally (including a merge of the base branch into the pull request) does not trigger a full review; it continues from the previous head, as long as the old merge base is still an ancestor of the new one.
