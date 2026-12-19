@@ -168,9 +168,11 @@ before pushing:
   summary marker - so a downstream gate still sees them on reopen or re-run. The draft skip is
   exempt: it emits neutral outputs and does not re-evaluate the gate - a draft cannot merge,
   and the next non-draft run reviews files changed since the recorded baseline (or the full
-  diff if none) and re-evaluates the gate against current and carried findings. Carried state
-  is as defined under `findings_json` in the README Outputs table; with `post_review: false`,
-  carried findings
+  diff if none) and re-evaluates the gate against current and carried findings. An early
+  return whose persisted state cannot be read does not re-emit carried findings: the gate
+  fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
+  set - see "Blocking a pull request" in the README. Carried state is as defined under
+  `findings_json` in the README Outputs table; with `post_review: false`, carried findings
   exclude paths re-reviewed this run for both `findings_json` and `fail_on`. If the currently
   pinned release leaves outputs unset on a skip path, document that in the README's Outputs
   table and make the next pins PR remove the note - do not add new unset paths.

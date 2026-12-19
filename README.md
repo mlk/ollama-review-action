@@ -144,14 +144,14 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. Carried findings count per `fail_on`. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if present, `severity`, `title`, `body`). Includes current anchored/unanchored and persisted unanchored findings plus carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not a diff anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments only); no-ops emit them. Excludes `verify`-dropped findings, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - gate on a file there): drop non-body-only overflows, then lowest-severity entries until it fits, truncating a lone remaining body; if none fit, output `[]`. Comments stay posted; warn when an entry is dropped or truncated. Unset until the next pins PR. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if present, `severity`, `title`, `body`). Includes current anchored/unanchored and persisted unanchored findings plus carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not a diff anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments only); no-ops emit them. Excludes `verify` drops, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - gate on a file there): drop entries whose non-body fields alone overflow, then lowest-severity ones until it fits, truncating a lone remaining body; if none fit, output `[]`. Comments stay posted; warn when an entry is dropped or its body truncated. Unset until the next pins PR. |
 
 
 ### Using `findings_json` downstream
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-On the pinned release `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR activates the gate.
+Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR activates the gate.
 
 Give the review step from [Setup](#setup) `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
 
@@ -190,7 +190,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's anchored/unanchored findings except size-bound drops; it replaces persisted ones. Default incremental mode carries inline findings from non-re-reviewed files; no-ops emit them. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no new entries; incremental mode carries their earlier comments, while a full review drops them (deleted when `post_review: true`). Strict gates should check `budget_exhausted` too.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's findings except size-bound drops; it replaces persisted ones. Default incremental mode carries inline findings from non-re-reviewed files; no-ops emit them. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental mode carries their earlier comments, while a full review drops them (deleted when `post_review: true`). Strict gates should check `budget_exhausted` too.
 
 
 ## Blocking a pull request
