@@ -204,7 +204,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review is posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. The draft skip is exempt: drafts cannot merge, and the next non-draft run reviews files changed since the recorded baseline (or the full diff if none) and re-evaluates the gate against current and carried findings. Combine it with a required status check to block merges.
+The review is posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips do not gate: drafts cannot merge, and the next non-draft run reviews files changed since the recorded baseline (or the full diff if none) and re-evaluates the gate against current and carried findings. Combine it with a required status check to block merges.
 
 ## Review profiles
 

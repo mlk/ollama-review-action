@@ -142,8 +142,9 @@ before pushing:
   scope per path (draft/skip, no-op, incremental, full review, `post_review: false`, `verify`,
   skipped/budget-exhausted files, and trimming). Document the authoritative gate (`fail_on` /
   `failed`) and any omissions next to every downstream example. Pending the README
-  restructuring tracked in issue #45, only `findings_json` documents per-path scope; complete
-  the rest in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
+  restructuring tracked in issue #45, only `findings_json` documents per-path scope, and even
+  it still lacks the draft/skip path; complete the rest - and `findings_json`'s draft/skip
+  scope - in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
   stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
   of the JSON), not JS string length - UTF-16 code units undercount surrogate-pair content by
@@ -169,12 +170,11 @@ before pushing:
   - nothing reviewable left after skipping: every changed file was missing a patch, deleted,
     had zero reviewable lines, was excluded, or was over `max_files`;
   - no reviewable file changed since the last review.
-  The draft skip is
-  exempt: it emits neutral outputs and does not re-evaluate the gate - a draft cannot merge,
-  and the next non-draft run reviews files changed since the recorded baseline (or the full
-  diff if none) and re-evaluates the gate against current and carried findings. An early
-  return whose persisted state cannot be read does not re-emit carried findings: the gate
-  fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
+  Draft skips do not gate: they emit neutral outputs and do not re-evaluate the gate - drafts
+  cannot merge, and the next non-draft run reviews files changed since the recorded baseline
+  (or the full diff if none) and re-evaluates the gate against current and carried findings.
+  An early return whose persisted state cannot be read does not re-emit carried findings: the
+  gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
   set - see "Blocking a pull request" in the README. Carried state is as defined under
   `findings_json` in the README Outputs table; with `post_review: false`, carried findings
   exclude paths re-reviewed this run for both `findings_json` and `fail_on`. If the currently
