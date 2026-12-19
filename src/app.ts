@@ -694,27 +694,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 
-  const body = renderSummaryBody(
-    config.model,
-    summary,
-    anchored,
-    allUnanchored,
-    sawUsage ? totalUsage : undefined,
-    {
-      ...(budgetExhausted
-        ? {}
-        : {
-            headSha: pullRequest.headSha || undefined,
-            mergeBaseSha: currentMergeBase,
-          }),
-      unanchoredFindings: allUnanchored,
-      skippedFiles: finalSkippedFiles,
-      budgetSkippedFiles,
-      ...(incrementalSince && !budgetExhausted
-        ? { incremental: { since: incrementalSince, files: processedFileCount } }
-        : {}),
-    },
-  );
   const comments = anchored.map((finding) => {
     const comment: {
       path: string;
@@ -741,11 +720,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   // runs (files not re-reviewed). The gate has to count those alongside this
   // run's findings, or a carried-over blocker would stop failing the check.
   let carriedFindings: Finding[] = [];
+  let resolvedCount = 0;
   if (config.postReview) {
-    summaryCommentId = String(
-      await upsertSummaryComment(octokit, pullRequest.number, body, MARKER_SUMMARY),
-    );
-
     const result = await replaceInlineComments(
       octokit,
       pullRequest.number,
@@ -755,9 +731,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       reReviewedPaths,
     );
     carriedFindings = result.carriedFindings;
+    resolvedCount = result.resolvedCount;
   } else {
-    deps.info('post_review is false - not posting to GitHub.');
-    deps.info(body);
     const fetchedCarriedFindings = await fetchCarriedInlineFindings(
       octokit,
       pullRequest.number,
@@ -766,6 +741,38 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     carriedFindings = reReviewedPaths
       ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
       : [];
+  }
+
+  const body = renderSummaryBody(
+    config.model,
+    summary,
+    anchored,
+    allUnanchored,
+    sawUsage ? totalUsage : undefined,
+    {
+      ...(budgetExhausted
+        ? {}
+        : {
+            headSha: pullRequest.headSha || undefined,
+            mergeBaseSha: currentMergeBase,
+          }),
+      unanchoredFindings: allUnanchored,
+      skippedFiles: finalSkippedFiles,
+      budgetSkippedFiles,
+      ...(incrementalSince && !budgetExhausted
+        ? { incremental: { since: incrementalSince, files: processedFileCount } }
+        : {}),
+      ...(resolvedCount > 0 ? { resolvedCount } : {}),
+    },
+  );
+
+  if (config.postReview) {
+    summaryCommentId = String(
+      await upsertSummaryComment(octokit, pullRequest.number, body, MARKER_SUMMARY),
+    );
+  } else {
+    deps.info('post_review is false - not posting to GitHub.');
+    deps.info(body);
   }
 
   try {

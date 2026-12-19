@@ -552,6 +552,8 @@ export interface SummaryBodyOptions {
   budgetSkippedFiles?: string[];
   /** Set when only some files were re-reviewed; adds a note explaining the scope. */
   incremental?: { since: string; files: number };
+  /** Number of previous findings resolved this run; adds a resolution note. */
+  resolvedCount?: number;
 }
 
 export function renderSummaryBody(
@@ -587,6 +589,13 @@ export function renderSummaryBody(
     const { since, files } = options.incremental;
     lines.push(
       `_Incremental review: only the ${files} file${files === 1 ? '' : 's'} that changed since \`${since.slice(0, 7)}\` were re-reviewed; findings on unchanged files are from the previous review._`,
+    );
+    lines.push('');
+  }
+
+  if (options.resolvedCount) {
+    lines.push(
+      `_Resolved ${options.resolvedCount} previously reported finding${options.resolvedCount === 1 ? '' : 's'} that no longer reproduce${options.resolvedCount === 1 ? 's' : ''}._`,
     );
     lines.push('');
   }

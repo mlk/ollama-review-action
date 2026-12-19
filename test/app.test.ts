@@ -23,6 +23,8 @@ interface Recorded {
   systemPrompts: string[];
   refs: Array<string | undefined>;
   compareCalls: string[];
+  replies: Array<Record<string, unknown>>;
+  graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }>;
 }
 
 interface Seed {
@@ -36,6 +38,10 @@ interface Seed {
   mergeBaseCompare?:
     | { behind_by?: number; files?: Array<{ filename: string; previous_filename?: string }> }
     | Error;
+  /** Maps review-comment database IDs to review-thread node IDs for resolution. */
+  threadIds?: Record<number, string>;
+  /** When set, the resolveReviewThread mutation throws. */
+  resolveError?: Error;
 }
 
 let recorded: Recorded;
@@ -53,6 +59,8 @@ function emptyRecorded(): Recorded {
     systemPrompts: [],
     refs: [],
     compareCalls: [],
+    replies: [],
+    graphqlCalls: [],
   };
 }
 
@@ -114,6 +122,20 @@ function makeOctokit(
 
   return {
     paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+    graphql: async (query: string, variables?: Record<string, unknown>) => {
+      state.graphqlCalls.push({ query, variables: variables ?? {} });
+      if (query.includes('resolveReviewThread')) {
+        if (seed.resolveError) {
+          throw seed.resolveError;
+        }
+        return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
+      }
+      const nodes = Object.entries(seed.threadIds ?? {}).map(([commentId, threadId]) => ({
+        id: threadId,
+        comments: { nodes: [{ databaseId: Number(commentId) }] },
+      }));
+      return { repository: { pullRequest: { reviewThreads: { nodes } } } };
+    },
     rest: {
       issues: {
         listComments: listIssueComments,
@@ -137,6 +159,10 @@ function makeOctokit(
         createReviewComment: async (params: Record<string, unknown>) => {
           state.created.push(params);
           return { data: { id: 200 } };
+        },
+        createReplyForReviewComment: async (params: Record<string, unknown>) => {
+          state.replies.push(params);
+          return { data: { id: 300 } };
         },
       },
       users: {
@@ -2113,13 +2139,16 @@ describe('run', () => {
       assert.match(prompt, /src\/app\.ts/);
       assert.doesNotMatch(prompt, /src\/other\.ts/);
 
-      // Only the stale comment on the re-reviewed file is replaced.
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [11]);
+      // The stale comment on the re-reviewed file is resolved (not deleted);
+      // the kept comment on the other file is left alone.
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), []);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id), [11]);
 
       const summary = recorded.updated[0];
       assert.ok(summary, 'expected the summary comment to be updated in place');
       assert.match(String(summary?.body), /Incremental review/);
       assert.match(String(summary?.body), /:sha=sha123/);
+      assert.match(String(summary?.body), /Resolved 1 previously reported finding/);
     });
 
     it('falls back to a full review when the branch was force-pushed', async () => {
@@ -2852,7 +2881,7 @@ describe('run', () => {
       );
 
       assert.equal(calls, 2);
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id), [10, 11]);
       const body = String(recorded.updated[0]?.body);
       assert.match(body, /### Not reviewed \(budget\)/);
       assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
@@ -2915,7 +2944,7 @@ describe('run', () => {
       assert.equal(recorded.created.filter((call) => 'issue_number' in call).length, 0);
       assert.equal(recorded.updated.length, 1);
       assert.equal(recorded.updated[0]?.comment_id, 42);
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id), [10, 11]);
       const body = String(recorded.updated[0]?.body);
       assert.match(body, /### Not reviewed \(budget\)/);
       assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
@@ -3221,7 +3250,8 @@ describe('run', () => {
 
       assert.equal(recorded.outputs.findings_json, '[]');
       assert.equal(recorded.outputs.failed, 'false');
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id).sort(), [77, 78]);
+      assert.deepEqual(recorded.deleted.map((call) => call.comment_id).sort(), []);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id).sort(), [77, 78]);
     });
 
     it('does not carry earlier inline comments on a full review with post_review false', async () => {
