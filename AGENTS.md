@@ -135,10 +135,10 @@ before pushing:
   that causes repeated work or the wrong review scope on the next run. Update the marker when
   the baseline moves, even if there is nothing new to review. A skip/early-return path must
   set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
-  `comment_id=''`, `failed=false`), and its tests must pin the full outputs object. For
-  `findings_json` the neutral value is `[]`, except on a no-op run, which re-emits the persisted
-  unanchored findings read from the summary marker so a downstream gate still sees them on
-  reopen or re-run. If the currently pinned release leaves outputs unset on a skip path,
+  `comment_id=''`, `failed=false`, `findings_json='[]'`), and its tests must pin the full
+  outputs object. Exception: a no-op run re-emits the persisted unanchored findings read from
+  the summary marker in `findings_json` so a downstream gate still sees them on reopen or
+  re-run. If the currently pinned release leaves outputs unset on a skip path,
   document that in the README's Outputs table and make the next pins PR remove the note - do
   not add new unset paths.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any

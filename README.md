@@ -144,7 +144,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes current anchored plus unanchored findings (persisted ones included across incremental runs); unanchored `line` is the model's claimed line and may not be in the diff. Incremental runs omit anchored findings on non-re-reviewed files (comments remain); unanchored entries are why it can exceed `findings_count` (anchored inline comments only). A no-op run (unchanged head/merge base, e.g. reopen) emits persisted unanchored findings. Excludes `verify`-dropped findings, matching comments and `findings_count`. Text is sanitised like comments. Always valid JSON, `[]` when empty, even with `post_review: false`. Bounded to 100 KB (under Linux's ~128 KiB env-string limit; Windows env vars hold far less - use a file handoff there): findings whose non-body fields alone exceed the bound are dropped first, then lowest-severity ones until it fits; a single remaining finding has its body truncated; if none fit, output is `[]`. Their inline comments stay posted. A warning is logged when a finding is dropped or a body is truncated. Unset on the pinned release until the next pins PR. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes current anchored and unanchored findings (plus persisted ones across incremental runs); unanchored `line` is the model's claimed line and may not be in the diff. Incremental runs omit anchored findings on non-re-reviewed files (comments remain); unanchored entries can make it exceed `findings_count` (anchored inline comments only). A no-op run (unchanged head/merge base, e.g. reopen) emits persisted unanchored findings. Excludes `verify`-dropped findings, matching comments and `findings_count`. Text is sanitised like comments. Always valid JSON, `[]` when empty, even with `post_review: false`. Bounded to 100 KB (Linux env vars cap ~128 KiB; Windows are far smaller - use a file handoff there): findings whose non-body fields alone exceed the bound are dropped first, then lowest-severity ones until it fits; a single remaining finding has its body truncated; if none fit, output is `[]`. Their inline comments stay posted. A warning is logged when a finding is dropped or a body is truncated. Unset on the pinned release until the next pins PR. |
 
 
 ### Using `findings_json` downstream
@@ -165,8 +165,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 
-      - name: Check output
-        if: steps.review.outputs.findings_json == ''
+      - if: steps.review.outputs.findings_json == ''
         run: echo "::warning::findings_json unset on this pin; gate below is inert"
 
       - name: Block critical findings in payments
@@ -191,7 +190,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
           '
 ```
 
-This example sets `incremental: false` (see its input-row tradeoff) so the gate sees this run's full review, except findings dropped by the `findings_json` size bound (see Outputs), plus unanchored findings that persist until re-reviewed or replaced. With default incremental mode, non-re-reviewed anchored findings are omitted, skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries, and a no-op still emits persisted unanchored findings. A strict gate should also fail on `budget_exhausted`.
+This example sets `incremental: false` (see its input-row tradeoff) so the gate sees all anchored and unanchored findings from the full review, except those dropped by the size bound (see Outputs); a full review replaces persisted unanchored findings, so nothing carries over. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries in either mode; default incremental mode also omits non-re-reviewed anchored findings, and a no-op still emits persisted unanchored findings. A strict gate should also check `budget_exhausted`.
 
 
 ## Blocking a pull request
