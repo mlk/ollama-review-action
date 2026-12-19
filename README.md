@@ -144,14 +144,14 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes current anchored findings plus unanchored findings (including persisted ones across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. Incremental runs omit anchored findings on files not re-reviewed (their comments remain); unanchored entries are why it can exceed `findings_count` (anchored inline comments only). A no-op run (unchanged head and merge base, e.g. a reopen) emits persisted unanchored findings. Excludes `verify`-dropped findings, matching posted comments and `findings_count`. Text fields are sanitised like posted comments. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 100 KB (under Linux's ~128 KiB per-env-string limit; Windows env vars hold far less, so hand off via a file there): findings whose non-body fields alone exceed the bound are dropped first, then lowest-severity findings until it fits; a single remaining finding has its body truncated; if none fit, output is `[]`. Dropped entries' inline comments stay posted. A warning is logged either way. Unset on the currently pinned release; the next pins PR removes this note. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes current anchored plus unanchored findings (including persisted ones across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. Incremental runs omit anchored findings on files not re-reviewed (their comments remain); unanchored entries are why it can exceed `findings_count` (anchored inline comments only). A no-op run (unchanged head and merge base, e.g. a reopen) emits persisted unanchored findings. Excludes `verify`-dropped findings, matching posted comments and `findings_count`. Text fields are sanitised like comments. Always valid JSON, `[]` when empty, even with `post_review: false`. Bounded to 100 KB (under Linux's ~128 KiB per-env-string limit; Windows env vars hold far less, so hand off via a file there): findings whose non-body fields alone exceed the bound are dropped first, then lowest-severity findings until it fits; a single remaining finding has its body truncated; if none fit, output is `[]`. Dropped entries' inline comments stay posted. A warning is logged either way. Unset on the pinned release; the next pins PR removes this note. |
 
 
 ### Using `findings_json` downstream
 
-<!-- pins PR: drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
+<!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-On the currently pinned release, `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR moves the pin and removes the fallback, at which point the gate becomes active.
+On the pinned release `findings_json` is unset, so `|| '[]'` keeps the workflow valid and the example warns until the pins PR activates the gate.
 
 Add these steps to the workflow from [Setup](#setup), keeping its `if`, `concurrency`, and `timeout-minutes` guards:
 
@@ -165,16 +165,19 @@ Add these steps to the workflow from [Setup](#setup), keeping its `if`, `concurr
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 
+      - name: Check findings_json
+        if: steps.review.outputs.findings_json == ''
+        run: echo "::warning::findings_json is unset on this pin; the gate below is inert"
+
       - name: Block critical findings in payments
         env:
           FINDINGS_JSON: ${{ steps.review.outputs.findings_json || '[]' }}
         run: |
           node -e '
-            const order = ["nit", "minor", "major", "critical", "blocker"];
             const findings = JSON.parse(process.env.FINDINGS_JSON);
             const blocking = findings.filter(
               (finding) =>
-                order.indexOf(finding.severity) >= order.indexOf("critical") &&
+                ["critical", "blocker"].includes(finding.severity) &&
                 finding.path.startsWith("src/payments/"),
             );
             if (blocking.length > 0) {
@@ -188,7 +191,7 @@ Add these steps to the workflow from [Setup](#setup), keeping its `if`, `concurr
           '
 ```
 
-This example sets `incremental: false` (see its input-row tradeoff) so the gate sees every anchored finding, plus unanchored findings that persist until re-reviewed or replaced. Under the default incremental mode, anchored findings on non-re-reviewed files are omitted and skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries; a no-op run still emits persisted unanchored findings. A strict gate should also fail on `budget_exhausted`.
+This example sets `incremental: false` (see its input-row tradeoff) so the gate sees every anchored finding, plus unanchored findings that persist until re-reviewed or replaced. With the default incremental mode, anchored findings on non-re-reviewed files are omitted and skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries; a no-op still emits persisted unanchored findings. A strict gate should also fail on `budget_exhausted`.
 
 
 ## Blocking a pull request
