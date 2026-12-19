@@ -2811,10 +2811,14 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 0);
-      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
-        persistedUnanchored,
-      ]);
-      assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: JSON.stringify([persistedUnanchored]),
+        failed: 'true',
+      });
       assert.match(recorded.failures[0] ?? '', /unanchored finding/);
     });
 
