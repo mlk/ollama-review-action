@@ -140,8 +140,9 @@ before pushing:
   `start_line`/`line` mapping to finding `line`/`end_line`.
 - **Declare and scope every action output.** Every name passed to `setOutput` must be declared
   under `outputs:` in `action.yml` and documented in the README Outputs table with its exact
-  scope per path (draft/skip, no-op, incremental, full review, `post_review: false`, `verify`,
-  skipped/budget-exhausted files, and trimming). Document the authoritative gate (`fail_on` /
+  scope per path (draft/skip, the no-op and early-exit paths listed under the early-return rule
+  below, incremental, full review, `post_review: false`, `verify`, skipped/budget-exhausted
+  files, and trimming). Document the authoritative gate (`fail_on` /
   `failed`) and any omissions next to every downstream example. Pending the README
   restructuring tracked in issue #45, only `findings_json` documents per-path scope, and even
   it still lacks the draft/skip and early-exit (no changed files, nothing reviewable, no
