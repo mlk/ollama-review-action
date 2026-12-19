@@ -995,21 +995,30 @@ describe('run', () => {
     assert.equal(parsed[0]?.body, `${prefix}${emoji}`);
   });
 
-  it('drops a finding whose non-body fields alone exceed the findings_json bound', async () => {
-    const finding = {
-      path: 'src/app.ts',
-      line: 2,
-      severity: 'blocker',
-      title: 'T'.repeat(200_000),
-      body: 'Body.',
-    };
+  it('drops the remaining finding and emits [] when its non-body fields exceed the findings_json bound', async () => {
+    const findings = [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'T'.repeat(200_000),
+        body: 'Body.',
+      },
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Small nit',
+        body: 'Small.',
+      },
+    ];
 
     await run(
       deps(
         recorded,
         {
           chat: async () => ({
-            content: JSON.stringify({ summary: 'Huge title.', findings: [finding] }),
+            content: JSON.stringify({ summary: 'Huge title.', findings }),
           }),
           loadConfig: () => config({ postReview: false }),
         },
@@ -2712,6 +2721,50 @@ describe('run', () => {
         failed: 'false',
       });
       assert.ok(logs.some((line) => /not changed/i.test(line)));
+    });
+
+    it('emits [] on a no-op even when persisted unanchored findings exist', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/payments/out-of-diff.ts',
+            line: 9,
+            severity: 'critical',
+            title: 'Persisted unanchored',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`,
+          },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            info: () => {},
+            chat: async () => {
+              throw new Error('must not be called');
+            },
+            loadConfig: () => config({ failOn: 'critical' }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.match(recorded.failures[0] ?? '', /unanchored finding/);
     });
 
     const carriedComment = (severity?: string): Record<string, unknown> => ({
