@@ -426,12 +426,16 @@ interface GraphQlClient {
 const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $after) {
+      reviewThreads(first: 50, after: $after) {
         nodes {
           id
           isResolved
           comments(first: 50) {
-            nodes { databaseId body }
+            nodes {
+              databaseId
+              body
+              author { login }
+            }
           }
         }
         pageInfo { hasNextPage endCursor }
@@ -442,12 +446,6 @@ const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: In
 
 const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
   resolveReviewThread(input: { threadId: $threadId }) {
-    thread { id isResolved }
-  }
-}`;
-
-const UNRESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
-  unresolveReviewThread(input: { threadId: $threadId }) {
     thread { id isResolved }
   }
 }`;
@@ -463,6 +461,7 @@ async function threadIdsForComments(
   owner: string,
   repo: string,
   pullNumber: number,
+  login?: string,
 ): Promise<Map<number, ThreadInfo>> {
   const client = octokit as unknown as GraphQlClient;
   if (typeof client.graphql !== 'function') {
@@ -484,7 +483,13 @@ async function threadIdsForComments(
               nodes?: Array<{
                 id: string;
                 isResolved: boolean;
-                comments?: { nodes?: Array<{ databaseId: number; body?: string | null }> };
+                comments?: {
+                  nodes?: Array<{
+                    databaseId: number;
+                    body?: string | null;
+                    author?: { login?: string | null } | null;
+                  }>;
+                };
               }>;
               pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
             };
@@ -493,8 +498,10 @@ async function threadIdsForComments(
       };
       const threads = result?.repository?.pullRequest?.reviewThreads;
       for (const thread of threads?.nodes ?? []) {
-        const replied = (thread.comments?.nodes ?? []).some((comment) =>
-          comment.body?.includes(FIXED_REPLY_MARKER),
+        const replied = (thread.comments?.nodes ?? []).some(
+          (comment) =>
+            comment.body?.includes(FIXED_REPLY_MARKER) &&
+            (login === undefined || comment.author?.login === login),
         );
         for (const comment of thread.comments?.nodes ?? []) {
           map.set(comment.databaseId, {
@@ -514,23 +521,6 @@ async function threadIdsForComments(
     warning(`Could not load review threads for resolution: ${(error as Error).message}`);
   }
   return map;
-}
-
-async function unresolveThread(
-  octokit: ReturnType<typeof getOctokit>,
-  threadId: string,
-): Promise<boolean> {
-  const client = octokit as unknown as GraphQlClient;
-  if (typeof client.graphql !== 'function') {
-    return false;
-  }
-  try {
-    await client.graphql(UNRESOLVE_THREAD_MUTATION, { threadId });
-    return true;
-  } catch (error) {
-    warning(`Could not reopen review thread ${threadId}: ${(error as Error).message}`);
-    return false;
-  }
 }
 
 async function handleStaleComment(
@@ -563,6 +553,40 @@ async function handleStaleComment(
     warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);
     return 'failed';
   }
+}
+
+function repliedIdsFor(
+  comments: Array<{
+    id: number;
+    in_reply_to_id?: number | null;
+    body?: string | null;
+    user?: { login?: string } | null;
+  }>,
+  login?: string,
+): Set<number> {
+  return new Set(
+    comments
+      .filter(
+        (comment) =>
+          comment.in_reply_to_id !== undefined &&
+          comment.in_reply_to_id !== null &&
+          comment.body?.includes(FIXED_REPLY_MARKER) &&
+          (login === undefined || comment.user?.login === login),
+      )
+      .map((comment) => comment.in_reply_to_id as number),
+  );
+}
+
+function isHandled(
+  commentId: number,
+  repliedIds: Set<number>,
+  threadIds: Map<number, ThreadInfo>,
+): boolean {
+  return (
+    repliedIds.has(commentId) ||
+    threadIds.get(commentId)?.isResolved === true ||
+    threadIds.get(commentId)?.replied === true
+  );
 }
 
 export async function replaceInlineComments(
@@ -610,26 +634,12 @@ export async function replaceInlineComments(
   const staleIds = new Set(stale.map((comment) => comment.id));
   const kept = mine.filter((comment) => !staleIds.has(comment.id));
 
-  const repliedIds = new Set(
-    previous
-      .filter(
-        (comment) =>
-          comment.in_reply_to_id !== undefined &&
-          comment.in_reply_to_id !== null &&
-          comment.body?.includes(FIXED_REPLY_MARKER),
-      )
-      .map((comment) => comment.in_reply_to_id as number),
-  );
-
+  const repliedIds = repliedIdsFor(previous, login);
   const threadIds = mine.length > 0
-    ? await threadIdsForComments(octokit, owner, repo, pullNumber)
+    ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
     : new Map<number, ThreadInfo>();
-  const handled = (commentId: number): boolean =>
-    repliedIds.has(commentId) ||
-    threadIds.get(commentId)?.isResolved === true ||
-    threadIds.get(commentId)?.replied === true;
   carriedFindings = kept
-    .filter((comment) => !handled(comment.id))
+    .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
     .map(carriedFindingFromComment)
     .filter((finding): finding is Finding => finding !== undefined);
 
@@ -651,14 +661,10 @@ export async function replaceInlineComments(
       });
     }
     if (matchedIndex >= 0) {
-      if (thread?.isResolved) {
-        // The finding re-appeared inside a resolved thread: reopen it so the
-        // regression is visible again; if that fails, post a fresh comment.
-        const reopened = await unresolveThread(octokit, thread.id);
-        if (reopened) {
-          reused.add(matchedIndex);
-        }
-      } else {
+      // Reuse the existing comment only while its thread is still open; a
+      // resolved or replied thread gets a fresh comment so the regression is
+      // visible again without disturbing a human's resolution.
+      if (!thread?.isResolved && !thread?.replied) {
         reused.add(matchedIndex);
       }
       continue;
@@ -749,26 +755,13 @@ export async function fetchCarriedInlineFindings(
         comment.body?.includes(marker) && (login === undefined || comment.user?.login === login),
     );
 
-    const repliedIds = new Set(
-      comments
-        .filter(
-          (comment) =>
-            comment.in_reply_to_id !== undefined &&
-            comment.in_reply_to_id !== null &&
-            comment.body?.includes(FIXED_REPLY_MARKER),
-        )
-        .map((comment) => comment.in_reply_to_id as number),
-    );
+    const repliedIds = repliedIdsFor(comments, login);
     const threadIds = mine.length > 0
-      ? await threadIdsForComments(octokit, owner, repo, pullNumber)
+      ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
       : new Map<number, ThreadInfo>();
-    const handled = (commentId: number): boolean =>
-      repliedIds.has(commentId) ||
-      threadIds.get(commentId)?.isResolved === true ||
-      threadIds.get(commentId)?.replied === true;
 
     return mine
-      .filter((comment) => !handled(comment.id))
+      .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
       .map(carriedFindingFromComment)
       .filter((finding): finding is Finding => finding !== undefined);
   } catch (error) {

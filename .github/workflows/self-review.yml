@@ -29,7 +29,7 @@ jobs:
           context_files: AGENTS.md,README.md
           # Sized so AGENTS.md and README.md reach the reviewer untruncated; if either grows past the limit,
           # raise this (more prompt tokens per review) or trim the file.
-          context_max_chars: 25000
+          context_max_chars: 25500
           ollama_timeout_ms: 360000
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
