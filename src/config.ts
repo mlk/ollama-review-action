@@ -1,5 +1,6 @@
 import { getInput } from '@actions/core';
 
+import { DEFAULT_TIMEOUT_MS } from './ollama';
 import { isReviewProfile, ReviewProfile, REVIEW_PROFILES } from './prompt';
 import { isSeverity, Severity } from './types';
 
@@ -11,6 +12,7 @@ export interface Config {
   model: string;
   apiKey: string;
   host: string;
+  ollamaTimeoutMs: number;
   token: string;
   extraPrompt: string;
   maxDiffChars: number;
@@ -183,6 +185,7 @@ export function loadConfig(): Config {
     model,
     apiKey,
     host,
+    ollamaTimeoutMs: getIntInput('ollama_timeout_ms', DEFAULT_TIMEOUT_MS),
     token,
     extraPrompt: getInput('prompt').trim(),
     maxDiffChars: getIntInput('max_diff_chars', 60000),

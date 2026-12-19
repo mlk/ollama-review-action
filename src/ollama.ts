@@ -40,7 +40,7 @@ interface ChatCompletionResponse {
   error?: { message?: string };
 }
 
-const DEFAULT_TIMEOUT_MS = 180_000;
+export const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 2_000;
 const MAX_REDIRECTS = 5;

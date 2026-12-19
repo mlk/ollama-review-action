@@ -28,6 +28,10 @@ inputs:
       different origin are refused so the API key is never re-sent elsewhere.
     required: false
     default: 'https://ollama.com'
+  ollama_timeout_ms:
+    description: 'Timeout in milliseconds for each Ollama API request (review and verify). Defaults to 180000 (3 minutes).'
+    required: false
+    default: '180000'
   github-token:
     description: 'Token used to read the pull request and post the review. Defaults to the workflow token.'
     required: false

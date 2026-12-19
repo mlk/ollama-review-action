@@ -36250,6 +36250,7 @@ async function run(deps = exports.defaultDeps) {
             apiKey: config.apiKey,
             model: config.model,
             temperature: config.temperature,
+            timeoutMs: config.ollamaTimeoutMs,
             ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
         }, [
             { role: 'system', content: systemPrompt },
@@ -36269,6 +36270,7 @@ async function run(deps = exports.defaultDeps) {
                         apiKey: config.apiKey,
                         model: config.model,
                         temperature: 0,
+                        timeoutMs: config.ollamaTimeoutMs,
                         ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
                     }, [
                         { role: 'system', content: prompt_1.VERIFY_SYSTEM_PROMPT },
@@ -36402,6 +36404,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.DEFAULT_CONTEXT_MAX_CHARS = void 0;
 exports.loadConfig = loadConfig;
 const core_1 = __nccwpck_require__(7484);
+const ollama_1 = __nccwpck_require__(4501);
 const prompt_1 = __nccwpck_require__(705);
 const types_1 = __nccwpck_require__(6141);
 /** Default per-file cap for context files, in characters. Kept in sync with the
@@ -36532,6 +36535,7 @@ function loadConfig() {
         model,
         apiKey,
         host,
+        ollamaTimeoutMs: getIntInput('ollama_timeout_ms', ollama_1.DEFAULT_TIMEOUT_MS),
         token,
         extraPrompt: (0, core_1.getInput)('prompt').trim(),
         maxDiffChars: getIntInput('max_diff_chars', 60000),
@@ -37115,9 +37119,10 @@ function anchorFindings(findings, diffs) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.DEFAULT_TIMEOUT_MS = void 0;
 exports.chatCompletion = chatCompletion;
 const core_1 = __nccwpck_require__(7484);
-const DEFAULT_TIMEOUT_MS = 180_000;
+exports.DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 2_000;
 const MAX_REDIRECTS = 5;
@@ -37225,7 +37230,7 @@ function dropHeader(headers, name) {
  * Returns the assistant message content and, when the host reports it, the token usage.
  */
 async function chatCompletion(options, messages, useJsonMode = true) {
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? exports.DEFAULT_TIMEOUT_MS;
     const retries = options.retries ?? DEFAULT_RETRIES;
     const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
     const endpoint = `${options.host}/v1/chat/completions`;
