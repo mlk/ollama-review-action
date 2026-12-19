@@ -112,6 +112,79 @@ function describeFailSources(sources: FailSource[]): string {
   } findings`;
 }
 
+const MAX_FINDINGS_JSON_BYTES = 1_000_000;
+
+interface JsonFinding {
+  path: string;
+  line: number;
+  end_line?: number;
+  severity: Severity;
+  title: string;
+  body: string;
+}
+
+function toJsonFinding(finding: Finding): JsonFinding {
+  return {
+    path: finding.path,
+    line: finding.line,
+    ...(finding.end_line !== undefined ? { end_line: finding.end_line } : {}),
+    severity: finding.severity,
+    title: finding.title,
+    body: finding.body,
+  };
+}
+
+function serializeFindingsJson(
+  findings: Finding[],
+  warn: (message: string) => void,
+): string {
+  const entries = findings.map(toJsonFinding);
+  const full = JSON.stringify(entries);
+  if (Buffer.byteLength(full, 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
+    return full;
+  }
+  warn(
+    `findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming lowest-severity findings to fit.`,
+  );
+  const ranked = entries
+    .map((entry, index) => ({ entry, index }))
+    .sort(
+      (left, right) =>
+        SEVERITIES.indexOf(right.entry.severity) - SEVERITIES.indexOf(left.entry.severity) ||
+        left.index - right.index,
+    )
+    .map((item) => item.entry);
+  const selected = new Set<JsonFinding>();
+  for (const entry of ranked) {
+    const candidate = [...selected, entry];
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
+      selected.add(entry);
+    }
+  }
+  if (selected.size === 0 && ranked.length > 0) {
+    const top = ranked[0]!;
+    if (
+      Buffer.byteLength(JSON.stringify([{ ...top, body: '' }]), 'utf8') <= MAX_FINDINGS_JSON_BYTES
+    ) {
+      let low = 0;
+      let high = top.body.length;
+      let best = '';
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const candidate = { ...top, body: top.body.slice(0, middle) };
+        if (Buffer.byteLength(JSON.stringify([candidate]), 'utf8') <= MAX_FINDINGS_JSON_BYTES) {
+          best = candidate.body;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      selected.add({ ...top, body: best });
+    }
+  }
+  return JSON.stringify(entries.filter((entry) => selected.has(entry)));
+}
+
 export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
@@ -135,6 +208,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.setOutput('findings_count', 0);
     deps.setOutput('comment_id', '');
     deps.setOutput('budget_exhausted', 'false');
+    deps.setOutput('findings_json', '[]');
   };
 
   const pullRequest = await getPullRequestContext(octokit);
@@ -148,6 +222,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.setOutput('findings_count', 0);
     deps.setOutput('comment_id', '');
     deps.setOutput('budget_exhausted', 'false');
+    deps.setOutput('findings_json', '[]');
     applyFailGate([]);
     return;
   }
@@ -633,6 +708,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.setOutput('findings_count', anchored.length);
   deps.setOutput('comment_id', summaryCommentId);
   deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
+  deps.setOutput(
+    'findings_json',
+    serializeFindingsJson([...anchored, ...allUnanchored], (message) => deps.warning(message)),
+  );
 
   applyFailGate([
     ...failCandidates(

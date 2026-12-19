@@ -140,6 +140,11 @@ outputs:
     description: '"true" when the review contains a finding at or above the fail_on severity.'
   budget_exhausted:
     description: '"true" when max_total_tokens stopped remaining chunks from being reviewed.'
+  findings_json:
+    description: |
+      Single-line JSON array of findings collected in this run, each with path,
+      line, end_line (when present), severity, title and body. Always valid JSON
+      (`[]` when empty); bounded to 1 MB and trimmed with a warning if needed.
 
 runs:
   using: 'node24'

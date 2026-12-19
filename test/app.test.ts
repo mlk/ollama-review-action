@@ -712,6 +712,101 @@ describe('run', () => {
     assert.equal(recorded.outputs.comment_id, '100');
     assert.equal(recorded.outputs.failed, 'false');
     assert.equal(recorded.outputs.budget_exhausted, 'false');
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'major',
+        title: 'Something is wrong',
+        body: 'Here is why.',
+      },
+    ]);
+    assert.doesNotMatch(String(recorded.outputs.findings_json), /\n/);
+  });
+
+  it('emits findings_json as an empty array when there are no findings and post_review is false', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_json, '[]');
+  });
+
+  it('includes end_line in findings_json when present', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Found one.',
+              findings: [
+                {
+                  path: 'src/app.ts',
+                  line: 2,
+                  end_line: 3,
+                  severity: 'minor',
+                  title: 'Range',
+                  body: 'Multi-line.',
+                },
+              ],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        end_line: 3,
+        severity: 'minor',
+        title: 'Range',
+        body: 'Multi-line.',
+      },
+    ]);
+  });
+
+  it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
+    const findings = Array.from({ length: 120 }, (_, index) => ({
+      path: 'src/app.ts',
+      line: 2,
+      severity: index === 0 ? 'blocker' : 'nit',
+      title: `Finding ${index}`,
+      body: 'x'.repeat(12000),
+    }));
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Many findings.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 1_000_000);
+    const parsed = JSON.parse(raw) as Array<{ severity: string; body: string }>;
+    assert.ok(parsed.length > 0);
+    assert.ok(parsed.some((finding) => finding.severity === 'blocker'));
+    assert.ok(parsed.length < findings.length);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
   it('writes the job summary', async () => {
@@ -895,6 +990,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -913,6 +1009,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -932,6 +1029,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'false',
     });
     assert.ok(
@@ -972,6 +1070,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'false',
     });
     assert.equal(recorded.failures.length, 0);
@@ -1112,6 +1211,7 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
+      findings_json: '[]',
       failed: 'false',
     });
   });
@@ -1395,6 +1495,7 @@ describe('run', () => {
         findings_count: 0,
         comment_id: '',
         budget_exhausted: 'false',
+        findings_json: '[]',
         failed: 'false',
       });
     });

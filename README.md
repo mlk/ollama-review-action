@@ -144,6 +144,37 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
+| `findings_json` | Single-line JSON array of the findings collected in this run (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Always valid JSON, `[]` when there are no findings, and emitted even with `post_review: false`. Bounded to 1 MB; if a run exceeds that, lowest-severity findings are dropped until it fits and a warning is logged. |
+
+On the currently pinned release, `findings_json` is not set; the next pins PR removes this note.
+
+### Using `findings_json` downstream
+
+```yaml
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - id: review
+        uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+        with:
+          model: glm-5.3
+        env:
+          OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+
+      - name: Block critical findings in payments
+        env:
+          FINDINGS_JSON: ${{ steps.review.outputs.findings_json }}
+        run: |
+          node -e '
+            const findings = JSON.parse(process.env.FINDINGS_JSON);
+            const blocking = findings.some(
+              (finding) =>
+                finding.severity === "critical" && finding.path.startsWith("src/payments/"),
+            );
+            if (blocking) process.exit(1);
+          '
+```
 
 
 ## Blocking a pull request
