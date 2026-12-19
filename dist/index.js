@@ -36437,13 +36437,17 @@ async function run(deps = exports.defaultDeps) {
     const allUnanchored = preparedUnanchored.findings;
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
     const changedFilePaths = new Set();
+    const processedPathsForComments = new Set(processedPaths);
     for (const file of files) {
-        if (file.status === 'deleted') {
+        if (file.status === 'removed') {
             continue;
         }
         changedFilePaths.add(file.path);
         if (file.previousPath) {
             changedFilePaths.add(file.previousPath);
+            if (processedPaths.has(file.path)) {
+                processedPathsForComments.add(file.previousPath);
+            }
         }
     }
     const comments = anchored.map((finding) => {
@@ -36466,13 +36470,13 @@ async function run(deps = exports.defaultDeps) {
     let carriedFindings = [];
     let resolvedCount = 0;
     if (config.postReview) {
-        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPaths, changedFilePaths);
+        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPathsForComments, changedFilePaths);
         carriedFindings = result.carriedFindings;
         resolvedCount = result.resolvedCount;
     }
     else {
         const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
-        carriedFindings = fetchedCarriedFindings.filter((finding) => !processedPaths.has(finding.path));
+        carriedFindings = fetchedCarriedFindings.filter((finding) => !processedPathsForComments.has(finding.path));
     }
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         ...(budgetExhausted

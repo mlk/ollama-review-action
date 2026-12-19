@@ -695,13 +695,17 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 
   const changedFilePaths = new Set<string>();
+  const processedPathsForComments = new Set(processedPaths);
   for (const file of files) {
-    if (file.status === 'deleted') {
+    if (file.status === 'removed') {
       continue;
     }
     changedFilePaths.add(file.path);
     if (file.previousPath) {
       changedFilePaths.add(file.previousPath);
+      if (processedPaths.has(file.path)) {
+        processedPathsForComments.add(file.previousPath);
+      }
     }
   }
 
@@ -739,7 +743,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       comments,
       MARKER_INLINE,
       pullRequest.headSha,
-      processedPaths,
+      processedPathsForComments,
       changedFilePaths,
     );
     carriedFindings = result.carriedFindings;
@@ -751,7 +755,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       MARKER_INLINE,
     );
     carriedFindings = fetchedCarriedFindings.filter(
-      (finding) => !processedPaths.has(finding.path),
+      (finding) => !processedPathsForComments.has(finding.path),
     );
   }
 
