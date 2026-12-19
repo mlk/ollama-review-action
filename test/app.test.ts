@@ -1964,6 +1964,68 @@ describe('run', () => {
       });
     });
 
+    it('re-evaluates the gate and re-emits carried findings on a draft skip', async () => {
+      setDraft(true);
+      const unanchored = {
+        path: 'src/out-of-diff.ts',
+        line: 9,
+        severity: 'critical',
+        title: 'Persisted unanchored',
+        body: 'Still applies.',
+      };
+      const payload = Buffer.from(JSON.stringify([unanchored]), 'utf8').toString('base64url');
+      const carried = {
+        path: 'src/other.ts',
+        line: 4,
+        severity: 'blocker',
+        title: 'Carried blocker',
+        body: 'Still applies.',
+      };
+      const seed = {
+        issueComments: [
+          {
+            id: 42,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:unanchored=${payload} -->\n## Ollama review\n`,
+            user: { login: 'bot' },
+          },
+        ],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `blocker` - Carried blocker**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=blocker -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ failOn: 'critical' }) },
+          oneFile,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.created.length, 0);
+      assert.equal(recorded.updated.length, 0);
+      assert.equal(recorded.deleted.length, 0);
+      assert.deepEqual(recorded.outputs, {
+        summary: 'Skipped: pull request is a draft (review_drafts is false).',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: JSON.stringify([unanchored, carried]),
+        failed: 'true',
+      });
+      assert.equal(recorded.failures.length, 1);
+      assert.match(recorded.failures[0] ?? '', /blocker severity issue .*carried-over inline finding/);
+    });
+
     it('reviews draft pull requests when review_drafts is enabled', async () => {
       setDraft(true);
 

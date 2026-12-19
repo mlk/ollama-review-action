@@ -272,18 +272,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const pullRequest = await getPullRequestContext(octokit);
   deps.info(`PR #${pullRequest.number}: ${pullRequest.title}`);
 
-  if (pullRequest.draft && !config.reviewDrafts) {
-    deps.info(
-      'Pull request is a draft and review_drafts is false - skipping the review.',
-    );
-    setNeutralOutputs();
-    deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-    applyFailGate([]);
-    return;
-  }
-
-  deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
-
   let previous: Awaited<ReturnType<typeof fetchPreviousReviewMarker>>;
   let previousLoaded = false;
   let previousError: Error | undefined;
@@ -338,6 +326,18 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         : [];
     applyFailGate([...carried, ...unanchoredCandidates]);
   };
+
+  if (pullRequest.draft && !config.reviewDrafts) {
+    deps.info(
+      'Pull request is a draft and review_drafts is false - skipping the review.',
+    );
+    setNeutralOutputs();
+    deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
+    await applyCarriedGate();
+    return;
+  }
+
+  deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
 
   const files = await fetchChangedFiles(octokit, pullRequest.number);
   if (files.length === 0) {

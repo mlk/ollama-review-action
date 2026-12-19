@@ -82,14 +82,14 @@ The example above skips pull requests from forks, because GitHub withholds repos
 ```yaml
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   review:
     if: github.event.pull_request.draft == false
 ```
 
-This is safe here because the action never checks out or executes code from the pull request. It only reads the diff through the API. Note that `pull_request_target` runs with the secrets of the base repository, so treat it as you would any other workflow that holds your API key. The `if: github.event.pull_request.draft == false` line is optional for model spend but keeping it avoids starting a runner with base-repository secrets on every draft push; see `review_drafts` under Inputs.
+The action never checks out or executes PR code; it only reads the diff via the API. `pull_request_target` still runs with base-repository secrets, so protect it like any workflow holding your API key. The `draft == false` guard avoids starting a runner with those secrets on draft pushes; see `review_drafts` under Inputs. Keep `ready_for_review` in `types` so a draft marked ready triggers a review (see Blocking a pull request).
 
 ### Before you trust it with a secret
 
@@ -113,10 +113,10 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `context_max_chars` | `12000` | Maximum characters per context file before it is truncated. |
 | `reasoning_effort` | model default | Thinking budget for reasoning models: `low`, `medium`, `high`. |
 | `temperature` | `0.2` | Sampling temperature. |
-| `fail_on` | `none` | Fail the job when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on non-re-reviewed files. |
+| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on non-re-reviewed files. |
 | `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They are recorded in the summary comment and, like inline comments, persist across incremental runs until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
-| `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add no new entries, and earlier inline comments are not carried). |
+| `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add nothing, and earlier inline comments are not carried). |
 | `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at. If the verify call fails, the original findings are posted and a warning is logged. Verify tokens count toward the usage footer. The overall summary text comes from the first pass and is not re-checked; it may mention a finding the verify pass dropped. |
 | `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline from the summary marker so the next run performs a full review (if the budget keeps tripping at the same chunk, later files are not reviewed until it is raised). |
 | `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when this is `false`, but keeping it also avoids starting a runner on every draft push; remove it only together with setting this to `true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
@@ -142,18 +142,18 @@ Anything else fails the action at startup with a clear error, before any network
 | `summary` | The overall review summary. |
 | `findings_count` | Number of findings posted as inline comments. |
 | `comment_id` | ID of the pull request comment holding the review summary. |
-| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. Carried findings count per `fail_on`. |
+| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Unreadable state fails closed when `fail_on` is set; draft skips re-evaluate the gate against carried findings. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON findings (`path`, `line`, `end_line` if present, `severity`, `title`, `body`). Includes current anchored/unanchored findings plus carried inline findings parsed from posted comments on non-re-reviewed files and persisted unanchored ones; unanchored `line` is the model's claim, not a commentable diff line. Carried/unanchored entries can exceed `findings_count` (current run's anchored comments only); a no-op emits that state. Excludes `verify`-dropped findings, matching comments/`findings_count`. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - gate on a file if needed): entries whose non-body fields alone exceed the bound are dropped first, then lowest-severity ones until it fits; a lone remaining body is truncated; if none fit, output is `[]`. Inline comments stay posted; warning logged when an entry is dropped or body truncated. Unset until the next pins PR. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments); no-ops do too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay posted; warn on drop or body truncation. Unset until pins PR. |
 
 
 ### Using `findings_json` downstream
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-On the pinned release `findings_json` is unset, so `|| '[]'` keeps the workflow valid and the example warns until the pins PR activates the gate.
+Pinned release: `findings_json` unset; `|| '[]'` keeps workflow valid until pins PR.
 
-Give the review step from [Setup](#setup) `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
+Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, `timeout-minutes` guards:
 
 ```yaml
       - id: review
@@ -166,7 +166,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 
       - if: steps.review.outputs.findings_json == ''
-        run: echo "::warning::findings_json unset on this pin; gate inert"
+        run: echo "::warning::findings_json unset; gate inert"
 
       - name: Block critical findings in payments
         env:
@@ -190,7 +190,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's anchored/unanchored findings except size-bound drops; a full review replaces persisted unanchored findings. Default incremental mode includes carried inline findings from non-re-reviewed files; no-ops emit that state. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no new entries; incremental mode carries their earlier comments, while a full review drops them (deleted when `post_review: true`). Strict gates should also check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried inline findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review drops them (deleted if `post_review: true`). Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request
@@ -204,7 +204,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review is always posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored findings listed under "Other observations" (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Combine it with a required status check to block merges.
+The review posts first; the job fails if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips re-evaluate carried findings and re-emit them in `findings_json`. Keep `ready_for_review` in every trigger whose PRs can turn ready: without it (or a later push), a draft-push run stays as the head SHA's status check with no ready-state review, and with a job-level `draft == false` guard the skipped job still satisfies the required check - only `ready_for_review` prevents this either way. Combine with a required status check to block merges.
 
 ## Review profiles
 
