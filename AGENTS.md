@@ -157,12 +157,12 @@ before pushing:
   carried findings (no changed files, nothing left after filtering, unchanged head, no
   reviewed file changed) re-emit the active carried state in `findings_json` - carried inline
   findings reconstructed from posted comments plus persisted unanchored findings from the
-  summary marker - so a downstream gate still sees them on reopen or re-run. Incremental runs carry inline findings
-  from non-re-reviewed files; a full review does not carry earlier inline comments; with
-  `post_review: false`, carried findings exclude paths re-reviewed this run for both
-  `findings_json` and `fail_on`. If the currently pinned release leaves outputs unset on a skip
-  path, document that in the README's Outputs table and make the next pins PR remove the note -
-  do not add new unset paths.
+  summary marker - so a downstream gate still sees them on reopen or re-run. Incremental runs
+  carry inline findings from non-re-reviewed files; a full review does not carry earlier
+  inline comments; with `post_review: false`, carried findings exclude paths re-reviewed this
+  run for both `findings_json` and `fail_on`. If the currently pinned release leaves outputs
+  unset on a skip path, document that in the README's Outputs table and make the next pins PR
+  remove the note - do not add new unset paths.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any
   banner claiming work is starting. Log each failure once, at the point that decides the
   fallback. Say whether this run or the next run falls back, and name the actual
