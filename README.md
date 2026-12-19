@@ -151,7 +151,7 @@ Anything else fails the action at startup with a clear error, before any network
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR activates it.
+Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR.
 
 Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
 
@@ -204,7 +204,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review is posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips do not gate: drafts cannot merge, and the next non-draft run reviews files changed since the recorded baseline (or the full diff if none) and re-evaluates the gate against current and carried findings. Combine it with a required status check to block merges.
+The review is posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips (`review_drafts: false`) do not gate: drafts cannot merge, and the next non-draft run reviews files changed since the recorded baseline (or full diff if none) and re-evaluates the gate against current/carried findings. Combine it with a required status check to block merges.
 
 ## Review profiles
 

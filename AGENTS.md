@@ -201,9 +201,8 @@ before pushing:
   pinned-release behavioral caveats described under the early-return bullet above (for example
   the Outputs-table note about unset outputs), the `pins PR` example-update markers described
   under release step 2, and temporary caveats that name the tracked issue and the PR that will
-  remove them (for example the issue-#45 README-scope caveat under "Declare and scope every
-  action output"); the first two are removed by the pins PR per step 2, the last by its named
-  PR. When documenting a guard or workaround, include every condition needed to change it and
+  remove them; the first two are removed by the pins PR per step 2, the last by its named PR.
+  When documenting a guard or workaround, include every condition needed to change it and
   the tradeoff (for example, model spend versus starting a runner, especially under
   `pull_request_target`).
 - **Do not leave dead exports or dead result fields.** Exports and fields must have a
