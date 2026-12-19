@@ -728,7 +728,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       comments,
       MARKER_INLINE,
       pullRequest.headSha,
-      reReviewedPaths,
+      processedPaths,
     );
     carriedFindings = result.carriedFindings;
     resolvedCount = result.resolvedCount;

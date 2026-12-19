@@ -122,9 +122,6 @@ function makeOctokit(
     paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
     graphql: async (query: string, variables?: Record<string, unknown>) => {
       state.graphqlCalls.push({ query, variables: variables ?? {} });
-      if (query.includes('unresolveReviewThread')) {
-        return { unresolveReviewThread: { thread: { id: variables?.threadId, isResolved: false } } };
-      }
       if (query.includes('resolveReviewThread')) {
         return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
       }
@@ -3292,7 +3289,7 @@ describe('run', () => {
       }),
     };
 
-    it('does not carry earlier inline comments on a full review, even for skipped files', async () => {
+    it('carries earlier inline comments on skipped files during a full review', async () => {
       const seed = {
         issueComments: [previousSummary],
         reviewComments: [
@@ -3319,10 +3316,13 @@ describe('run', () => {
         ),
       );
 
-      assert.equal(recorded.outputs.findings_json, '[]');
-      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.failed, 'true');
       assert.deepEqual(recorded.deleted, []);
-      assert.deepEqual(recorded.replies.map((call) => call.comment_id).sort(), [77, 78]);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id).sort(), []);
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+      ]);
     });
 
     it('does not carry earlier inline comments on a full review with post_review false', async () => {

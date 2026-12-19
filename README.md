@@ -140,11 +140,11 @@ Anything else fails the action at startup with a clear error, before any network
 | Output | Description |
 | --- | --- |
 | `summary` | The overall review summary. |
-| `findings_count` | Number of findings posted as inline comments. |
+| `findings_count` | Number of findings visible as inline comments (newly posted or kept from a previous run when the finding still reproduces). |
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Unreadable state fails closed when `fail_on` is set; draft skips re-evaluate the gate against carried findings. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from non-re-reviewed comments; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments); no-ops too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Threads the action marked 'appears fixed' are excluded from carried findings. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or body truncation. Unset until pins PR. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from non-re-reviewed comments; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (anchored comments, newly posted or kept); no-ops too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Threads the action marked 'appears fixed' are excluded from carried findings. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or body truncation. Unset until pins PR. |
 
 
 ### Using `findings_json` downstream
@@ -190,7 +190,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review re-matches them (kept if the finding still reproduces, resolved or replied to otherwise). Strict gates should check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review re-matches earlier comments on reviewed files (kept if the finding still reproduces, resolved or replied to otherwise), while skipped files' earlier comments are left as-is. Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request

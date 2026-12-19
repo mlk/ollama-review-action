@@ -36456,7 +36456,7 @@ async function run(deps = exports.defaultDeps) {
     let carriedFindings = [];
     let resolvedCount = 0;
     if (config.postReview) {
-        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, reReviewedPaths);
+        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPaths);
         carriedFindings = result.carriedFindings;
         resolvedCount = result.resolvedCount;
     }
@@ -37218,16 +37218,7 @@ async function threadIdsForComments(octokit, owner, repo, pullNumber, login) {
 }
 async function handleStaleComment(octokit, owner, repo, pullNumber, comment, threadId) {
     const client = octokit;
-    if (threadId && typeof client.graphql === 'function') {
-        try {
-            await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
-            return 'resolved';
-        }
-        catch (error) {
-            (0, core_1.warning)(`Could not resolve review thread for comment ${comment.id}: ${error.message}`);
-        }
-    }
-    try {
+    const reply = async () => {
         await octokit.rest.pulls.createReplyForReviewComment({
             owner,
             repo,
@@ -37235,6 +37226,26 @@ async function handleStaleComment(octokit, owner, repo, pullNumber, comment, thr
             comment_id: comment.id,
             body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
         });
+    };
+    if (threadId && typeof client.graphql === 'function') {
+        try {
+            await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+            // Also leave the marker reply so later runs can recognise this as the
+            // action's own dismissal and exclude it from carried findings.
+            try {
+                await reply();
+            }
+            catch (error) {
+                (0, core_1.warning)(`Could not mark resolved review comment ${comment.id} as fixed: ${error.message}`);
+            }
+            return 'resolved';
+        }
+        catch (error) {
+            (0, core_1.warning)(`Could not resolve review thread for comment ${comment.id}: ${error.message}`);
+        }
+    }
+    try {
+        await reply();
         return 'replied';
     }
     catch (error) {

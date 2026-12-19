@@ -536,15 +536,7 @@ async function handleStaleComment(
   threadId?: string,
 ): Promise<'resolved' | 'replied' | 'failed'> {
   const client = octokit as unknown as GraphQlClient;
-  if (threadId && typeof client.graphql === 'function') {
-    try {
-      await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
-      return 'resolved';
-    } catch (error) {
-      warning(`Could not resolve review thread for comment ${comment.id}: ${(error as Error).message}`);
-    }
-  }
-  try {
+  const reply = async (): Promise<void> => {
     await octokit.rest.pulls.createReplyForReviewComment({
       owner,
       repo,
@@ -552,6 +544,25 @@ async function handleStaleComment(
       comment_id: comment.id,
       body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
     });
+  };
+
+  if (threadId && typeof client.graphql === 'function') {
+    try {
+      await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+      // Also leave the marker reply so later runs can recognise this as the
+      // action's own dismissal and exclude it from carried findings.
+      try {
+        await reply();
+      } catch (error) {
+        warning(`Could not mark resolved review comment ${comment.id} as fixed: ${(error as Error).message}`);
+      }
+      return 'resolved';
+    } catch (error) {
+      warning(`Could not resolve review thread for comment ${comment.id}: ${(error as Error).message}`);
+    }
+  }
+  try {
+    await reply();
     return 'replied';
   } catch (error) {
     warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);

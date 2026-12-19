@@ -737,6 +737,32 @@ describe('replaceInlineComments', () => {
     assert.equal(result.posted, 1);
   });
 
+  it('marks a severity change as unmatched so the old thread is fixed', async () => {
+    const state = emptyState();
+    const previousBody =
+      '**🟡 `major` - Same finding**\n\nBody.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const nextBody =
+      '**🔴 `critical` - Same finding**\n\nBody.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=critical -->';
+    state.reviewComments = [
+      { id: 11, body: previousBody, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+
+    const result = await replaceInlineComments(
+      createOctokit(state),
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: nextBody }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11]);
+    assert.equal(result.posted, 1);
+  });
+
   it('falls back to a reply when the thread lookup itself fails', async () => {
     const state = emptyState();
     state.reviewComments = [
@@ -825,7 +851,8 @@ describe('replaceInlineComments', () => {
 
     assert.deepEqual(resolved, ['thread-11']);
     assert.equal(result.resolvedCount, 1);
-    assert.equal(state.replies.length, 0);
+    assert.equal(state.replies.length, 1);
+    assert.ok(String(state.replies[0]?.body).includes('<!-- ollama-review-action:appears-fixed -->'));
     assert.equal(state.created.length, 1);
   });
 
