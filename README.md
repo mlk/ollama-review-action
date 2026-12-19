@@ -116,7 +116,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `fail_on` | `none` | Fail the job when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored findings listed under "Other observations" count by default. |
 | `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They are recorded in the summary comment and, like inline comments, persist across incremental runs until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
-| `incremental` | `true` | On pushes to an already-reviewed pull request, only re-review files changed since the last review. Set to `false` to review the full diff every run (more model tokens, but `findings_json` covers the whole diff; skipped files still produce no entries). |
+| `incremental` | `true` | On pushes to an already-reviewed pull request, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the whole diff up to the 100 KB bound; skipped files still produce no entries). |
 | `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at. If the verify call fails, the original findings are posted and a warning is logged. Verify tokens count toward the usage footer. The overall summary text comes from the first pass and is not re-checked; it may mention a finding the verify pass dropped. |
 | `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline from the summary marker so the next run performs a full review (if the budget keeps tripping at the same chunk, later files are not reviewed until it is raised). |
 | `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when this is `false`, but keeping it also avoids starting a runner on every draft push; remove it only together with setting this to `true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
@@ -144,7 +144,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes current anchored plus unanchored findings (including persisted ones across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. Incremental runs omit anchored findings on files not re-reviewed (their comments remain); unanchored entries are why it can exceed `findings_count` (anchored inline comments only). A no-op run (unchanged head and merge base, e.g. a reopen) emits persisted unanchored findings. Excludes `verify`-dropped findings, matching comments and `findings_count`. Text is sanitised like comments. Always valid JSON, `[]` when empty, even with `post_review: false`. Bounded to 100 KB (under Linux's ~128 KiB per-env-string limit; Windows env vars hold far less, so hand off via a file there): findings whose non-body fields alone exceed the bound are dropped first, then lowest-severity findings until it fits; a single remaining finding has its body truncated; if none fit, output is `[]`. Dropped entries' inline comments stay posted. A warning is logged when a finding is dropped or a body is truncated. Unset on the pinned release; the next pins PR removes it. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes current anchored plus unanchored findings (persisted ones included across incremental runs); unanchored `line` is the model's claimed line and may not be in the diff. Incremental runs omit anchored findings on non-re-reviewed files (comments remain); unanchored entries are why it can exceed `findings_count` (anchored inline comments only). A no-op run (unchanged head/merge base, e.g. reopen) emits persisted unanchored findings. Excludes `verify`-dropped findings, matching comments and `findings_count`. Text is sanitised like comments. Always valid JSON, `[]` when empty, even with `post_review: false`. Bounded to 100 KB (under Linux's ~128 KiB env-string limit; Windows env vars hold far less - use a file handoff there): findings whose non-body fields alone exceed the bound are dropped first, then lowest-severity ones until it fits; a single remaining finding has its body truncated; if none fit, output is `[]`. Their inline comments stay posted. A warning is logged when a finding is dropped or a body is truncated. Unset on the pinned release until the next pins PR. |
 
 
 ### Using `findings_json` downstream
@@ -165,9 +165,9 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 
-      - name: Check findings_json
+      - name: Check output
         if: steps.review.outputs.findings_json == ''
-        run: echo "::warning::findings_json is unset on this pin; the gate below is inert"
+        run: echo "::warning::findings_json unset on this pin; gate below is inert"
 
       - name: Block critical findings in payments
         env:
@@ -191,7 +191,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
           '
 ```
 
-This example sets `incremental: false` (see its input-row tradeoff) so the gate sees every anchored finding, plus unanchored findings that persist until re-reviewed or replaced. With default incremental mode, anchored findings on non-re-reviewed files are omitted, skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries, and a no-op still emits persisted unanchored findings. A strict gate should also fail on `budget_exhausted`.
+This example sets `incremental: false` (see its input-row tradeoff) so the gate sees this run's full review, except findings dropped by the `findings_json` size bound (see Outputs), plus unanchored findings that persist until re-reviewed or replaced. With default incremental mode, non-re-reviewed anchored findings are omitted, skipped files (max_files, exclude_paths, missing patch, budget exhaustion) produce no entries, and a no-op still emits persisted unanchored findings. A strict gate should also fail on `budget_exhausted`.
 
 
 ## Blocking a pull request
