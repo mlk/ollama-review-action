@@ -436,6 +436,7 @@ describe('run', () => {
     );
 
     assert.equal(recorded.outputs.findings_count, 0);
+    assert.equal(recorded.outputs.findings_json, '[]');
     assert.equal(recorded.created.filter((call) => 'path' in call).length, 0);
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /0 findings\./);
@@ -1096,6 +1097,36 @@ describe('run', () => {
     );
 
     assert.equal(recorded.outputs.findings_json, '[]');
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('truncates escape-dense oversized bodies within the serialized findings_json bound', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'Huge finding',
+      body: '"\n'.repeat(60_000),
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge finding.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ body: string }>;
+    assert.equal(parsed.length, 1);
+    assert.ok((parsed[0]?.body.length ?? 0) < finding.body.length);
     assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
