@@ -38102,7 +38102,9 @@ const INLINE_SEVERITY_RE = /<!--\s*ollama-review-action:inline[^>]*?\bseverity=(
 // bolded header line is rendered as `**<emoji> \`severity\` - title**`.
 const HEADER_SEVERITY_RE = /\*\*[^`\n]*`(blocker|critical|major|minor|nit)`/;
 const INLINE_FINDING_HEADER_RE = /^\*\*[^`\n]*`(blocker|critical|major|minor|nit)`\s+-\s+(.*)\*\*$/;
-const INLINE_FINDING_STOP_RE = /^(Model-generated suggestion \(review before applying\):|Suggested change: model-generated; review before applying\.|<sub>Model-generated finding - verify against the diff before acting\.<\/sub>|<!--\s*ollama-review-action:inline\b)/;
+const INLINE_MARKER_LINE_RE = /^<!--\s*ollama-review-action:inline\b/;
+const INLINE_FOOTER_LINE_RE = /^<sub>Model-generated finding - verify against the diff before acting\.<\/sub>$/;
+const INLINE_SUGGESTION_LINE_RE = /^(Model-generated suggestion \(review before applying\):|Suggested change: model-generated; review before applying\.)$/;
 /**
  * Reconstructs a finding from an inline comment this action posted, for
  * carried-over findings on files that were not re-reviewed. Returns undefined
@@ -38128,10 +38130,39 @@ function parseInlineFinding(body, path, line, endLine) {
         title = first.replace(/^\*\*|\*\*$/g, '').trim() || 'Carried finding';
         bodyLines = rest;
     }
-    const stopIndex = bodyLines.findIndex((candidate) => INLINE_FINDING_STOP_RE.test(candidate.trim()));
-    const bodyText = (stopIndex >= 0 ? bodyLines.slice(0, stopIndex) : bodyLines)
-        .join('\n')
-        .trim();
+    const contentLines = bodyLines.slice();
+    const trimBlank = (fromStart) => {
+        while (fromStart && contentLines.length > 0 && (contentLines[0] ?? '').trim() === '') {
+            contentLines.shift();
+        }
+        while (!fromStart &&
+            contentLines.length > 0 &&
+            (contentLines[contentLines.length - 1] ?? '').trim() === '') {
+            contentLines.pop();
+        }
+    };
+    trimBlank(true);
+    trimBlank(false);
+    if (contentLines.length > 0 &&
+        INLINE_MARKER_LINE_RE.test((contentLines[contentLines.length - 1] ?? '').trim())) {
+        contentLines.pop();
+        trimBlank(false);
+    }
+    if (contentLines.length > 0 &&
+        INLINE_FOOTER_LINE_RE.test((contentLines[contentLines.length - 1] ?? '').trim())) {
+        contentLines.pop();
+        trimBlank(false);
+    }
+    let suggestionIndex = -1;
+    for (let index = 0; index < contentLines.length; index += 1) {
+        if (INLINE_SUGGESTION_LINE_RE.test((contentLines[index] ?? '').trim())) {
+            suggestionIndex = index;
+        }
+    }
+    if (suggestionIndex >= 0) {
+        contentLines.splice(suggestionIndex);
+    }
+    const bodyText = contentLines.join('\n').trim();
     return {
         path,
         line,

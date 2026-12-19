@@ -1115,6 +1115,32 @@ describe('run', () => {
     assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
+  it('still fails the gate when an unsalvageable finding is dropped from findings_json', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'T'.repeat(200_000),
+      body: 'Body.',
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge title.', findings: [finding] }),
+          }),
+          loadConfig: () => config({ failOn: 'blocker', postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.outputs.findings_json, '[]');
+    assert.equal(recorded.outputs.failed, 'true');
+  });
+
   it('truncates escape-dense oversized bodies within the serialized findings_json bound', async () => {
     const finding = {
       path: 'src/app.ts',

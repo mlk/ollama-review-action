@@ -698,6 +698,23 @@ describe('parseInlineFinding', () => {
     assert.equal(parsed?.title, 'Something is wrong');
   });
 
+  it('keeps footer-looking lines and delimiter characters inside the title and body', () => {
+    const rendered =
+      '**🟡 `major` - loop bound - **off by one****\n\n' +
+      'Applies.\n\n```\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n' +
+      '```\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const parsed = parseInlineFinding(rendered, 'src/app.ts', 2);
+
+    assert.equal(parsed?.title, 'loop bound - **off by one**');
+    assert.equal(
+      parsed?.body,
+      'Applies.\n\n```\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n```',
+    );
+  });
+
   it('falls back to the marker-only legacy formats and skips comments without severity', () => {
     const expected = {
       path: 'src/keep.ts',
