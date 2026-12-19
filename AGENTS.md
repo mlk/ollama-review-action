@@ -144,11 +144,11 @@ before pushing:
   under the early-return rule below, incremental, full review, `post_review: false`, `verify`,
   skipped/budget-exhausted files, and trimming). Document the authoritative gate (`fail_on` /
   `failed`) and any omissions next to every downstream example. Pending the README
-  restructuring tracked in issue #45, only `findings_json` documents per-path scope, and even
-  it still lacks the draft/skip, unreadable-persisted-state, and early-exit (no changed files,
-  nothing reviewable, no reviewable file changed) paths; complete the rest - and those
-  `findings_json` scopes - in the PR that closes issue #45 without exceeding the
-  `context_max_chars` budget.
+  restructuring tracked in issue #45, per-path scope is documented only for `findings_json`
+  (partially) and the `failed` draft-skip/unreadable-state note; `findings_json` still lacks
+  the draft/skip, unreadable-persisted-state, and early-exit (no changed files, nothing
+  reviewable, no reviewable file changed) paths; complete the rest - and those `findings_json`
+  scopes - in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
   stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
   of the JSON), not JS string length - UTF-16 code units undercount surrogate-pair content by
@@ -177,8 +177,10 @@ before pushing:
   - no reviewable file changed since the last review.
   Draft skips do not gate: they emit neutral outputs, leave the recorded baseline untouched (so
   draft-period changes are not skipped later), and do not re-evaluate the gate - drafts cannot
-  merge, and the next non-draft run reviews files changed since the recorded baseline (or the
-  full diff if none) and re-evaluates the gate against current and carried findings.
+  merge, and the next non-draft run (requires `ready_for_review` in the trigger or a later push
+  unless a job-level `draft == false` guard already excludes drafts) reviews files changed
+  since the recorded baseline (or the full diff if none) and re-evaluates the gate against
+  current and carried findings.
   An early return whose persisted state cannot be read does not re-emit carried findings: the
   gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
   set - see "Blocking a pull request" in the README. Carried state is as defined under
