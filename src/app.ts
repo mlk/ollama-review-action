@@ -694,6 +694,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
 
+  const changedFilePaths = new Set<string>();
+  for (const file of files) {
+    changedFilePaths.add(file.path);
+    if (file.previousPath) {
+      changedFilePaths.add(file.previousPath);
+    }
+  }
+
   const comments = anchored.map((finding) => {
     const comment: {
       path: string;
@@ -729,6 +737,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       MARKER_INLINE,
       pullRequest.headSha,
       processedPaths,
+      changedFilePaths,
     );
     carriedFindings = result.carriedFindings;
     resolvedCount = result.resolvedCount;

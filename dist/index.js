@@ -36436,6 +36436,13 @@ async function run(deps = exports.defaultDeps) {
     }
     const allUnanchored = preparedUnanchored.findings;
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
+    const changedFilePaths = new Set();
+    for (const file of files) {
+        changedFilePaths.add(file.path);
+        if (file.previousPath) {
+            changedFilePaths.add(file.previousPath);
+        }
+    }
     const comments = anchored.map((finding) => {
         const comment = {
             path: finding.path,
@@ -36456,7 +36463,7 @@ async function run(deps = exports.defaultDeps) {
     let carriedFindings = [];
     let resolvedCount = 0;
     if (config.postReview) {
-        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPaths);
+        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPaths, changedFilePaths);
         carriedFindings = result.carriedFindings;
         resolvedCount = result.resolvedCount;
     }
@@ -37222,7 +37229,7 @@ async function handleStaleComment(octokit, owner, repo, pullNumber, comment, thr
             repo,
             pull_number: pullNumber,
             comment_id: comment.id,
-            body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
+            body: `This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n${FIXED_REPLY_MARKER}`,
         });
     }
     catch (error) {
@@ -37251,7 +37258,7 @@ function repliedIdsFor(comments, login) {
 function isHandled(commentId, repliedIds, threadIds) {
     return repliedIds.has(commentId) || threadIds.get(commentId)?.replied === true;
 }
-async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths) {
+async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths, diffPaths) {
     const { owner, repo } = ownerRepo();
     const login = await authenticatedLogin(octokit);
     let carriedFindings = [];
@@ -37268,9 +37275,11 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         (0, core_1.warning)(`Could not list previous inline comments: ${error.message}`);
     }
     const mine = previous.filter((comment) => comment.body?.includes(marker) && (login === undefined || comment.user?.login === login));
-    const stale = onlyPaths
-        ? mine.filter((comment) => (comment.path ? onlyPaths.has(comment.path) : true))
-        : mine;
+    const stale = onlyPaths === undefined && diffPaths === undefined
+        ? mine
+        : mine.filter((comment) => !comment.path ||
+            onlyPaths?.has(comment.path) ||
+            (diffPaths !== undefined && !diffPaths.has(comment.path)));
     const staleIds = new Set(stale.map((comment) => comment.id));
     const kept = mine.filter((comment) => !staleIds.has(comment.id));
     const repliedIds = repliedIdsFor(previous, login);
@@ -37283,6 +37292,7 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         .filter((finding) => finding !== undefined);
     const reused = new Set();
     const resolvedThisRun = new Set();
+    const reusedThreads = new Set();
     let resolvedCount = 0;
     const newFindings = comments.map((comment) => findingFromNewComment(comment));
     for (const previousComment of stale) {
@@ -37300,13 +37310,16 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             // visible again without disturbing a human's resolution.
             if (!thread?.isResolved && !thread?.replied && !repliedIds.has(previousComment.id)) {
                 reused.add(matchedIndex);
+                if (thread) {
+                    reusedThreads.add(thread.id);
+                }
             }
             continue;
         }
         if (thread?.isResolved ||
             thread?.replied ||
             repliedIds.has(previousComment.id) ||
-            (thread && resolvedThisRun.has(thread.id))) {
+            (thread && (resolvedThisRun.has(thread.id) || reusedThreads.has(thread.id)))) {
             // Already handled on a previous run (or by a sibling comment sharing
             // this thread); leave it alone.
             continue;

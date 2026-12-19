@@ -542,7 +542,7 @@ async function handleStaleComment(
       repo,
       pull_number: pullNumber,
       comment_id: comment.id,
-      body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
+      body: `This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n${FIXED_REPLY_MARKER}`,
     });
   } catch (error) {
     warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);
@@ -597,6 +597,7 @@ export async function replaceInlineComments(
   marker: string,
   headSha: string,
   onlyPaths?: ReadonlySet<string>,
+  diffPaths?: ReadonlySet<string>,
 ): Promise<ReplaceInlineCommentsResult> {
   const { owner, repo } = ownerRepo();
   const login = await authenticatedLogin(octokit);
@@ -629,9 +630,15 @@ export async function replaceInlineComments(
       comment.body?.includes(marker) && (login === undefined || comment.user?.login === login),
   );
 
-  const stale = onlyPaths
-    ? mine.filter((comment) => (comment.path ? onlyPaths.has(comment.path) : true))
-    : mine;
+  const stale =
+    onlyPaths === undefined && diffPaths === undefined
+      ? mine
+      : mine.filter(
+          (comment) =>
+            !comment.path ||
+            onlyPaths?.has(comment.path) ||
+            (diffPaths !== undefined && !diffPaths.has(comment.path)),
+        );
   const staleIds = new Set(stale.map((comment) => comment.id));
   const kept = mine.filter((comment) => !staleIds.has(comment.id));
 
@@ -646,6 +653,7 @@ export async function replaceInlineComments(
 
   const reused = new Set<number>();
   const resolvedThisRun = new Set<string>();
+  const reusedThreads = new Set<string>();
   let resolvedCount = 0;
   const newFindings = comments.map((comment) => findingFromNewComment(comment));
 
@@ -667,6 +675,9 @@ export async function replaceInlineComments(
       // visible again without disturbing a human's resolution.
       if (!thread?.isResolved && !thread?.replied && !repliedIds.has(previousComment.id)) {
         reused.add(matchedIndex);
+        if (thread) {
+          reusedThreads.add(thread.id);
+        }
       }
       continue;
     }
@@ -674,7 +685,7 @@ export async function replaceInlineComments(
       thread?.isResolved ||
       thread?.replied ||
       repliedIds.has(previousComment.id) ||
-      (thread && resolvedThisRun.has(thread.id))
+      (thread && (resolvedThisRun.has(thread.id) || reusedThreads.has(thread.id)))
     ) {
       // Already handled on a previous run (or by a sibling comment sharing
       // this thread); leave it alone.

@@ -1042,7 +1042,7 @@ describe('replaceInlineComments', () => {
                       { databaseId: 11, body: 'old' },
                       {
                         databaseId: 12,
-                        body: 'This finding appears to be fixed.\n\n<!-- ollama-review-action:appears-fixed -->',
+                        body: 'This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n<!-- ollama-review-action:appears-fixed -->',
                         author: { login: 'bot' },
                       },
                     ],
@@ -1153,7 +1153,7 @@ describe('replaceInlineComments', () => {
                   comments: {
                     nodes: [
                       { databaseId: 11, body, author: { login: 'bot' } },
-                      { databaseId: 12, body: 'This finding appears to be fixed.\n\n<!-- ollama-review-action:appears-fixed -->', author: { login: 'bot' } },
+                      { databaseId: 12, body: 'This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n<!-- ollama-review-action:appears-fixed -->', author: { login: 'bot' } },
                     ],
                   },
                 },
