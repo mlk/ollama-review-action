@@ -886,6 +886,44 @@ describe('run', () => {
     assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
+  it('posts inline comments for findings trimmed from findings_json', async () => {
+    const findings = Array.from({ length: 120 }, (_, index) => ({
+      path: 'src/app.ts',
+      line: 2,
+      severity: index === 0 ? 'blocker' : 'nit',
+      title: `Finding ${index}`,
+      body: 'x'.repeat(12000),
+    }));
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Many findings.', findings }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    const raw = String(recorded.outputs.findings_json);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
+    const parsed = JSON.parse(raw) as Array<{ title: string }>;
+    assert.ok(parsed.length < findings.length);
+    const dropped = findings.find(
+      (finding) => !parsed.some((entry) => entry.title === finding.title),
+    );
+    assert.ok(dropped);
+    const inlineComments = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inlineComments.length, findings.length);
+    assert.ok(
+      inlineComments.some((call) =>
+        String(call.body).includes(`Finding ${findings.indexOf(dropped)}`),
+      ),
+    );
+  });
+
   it('truncates a single oversized finding body instead of dropping it from findings_json', async () => {
     const finding = {
       path: 'src/app.ts',
@@ -2687,6 +2725,14 @@ describe('run', () => {
       const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
       const seed = {
         issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**old carried finding**\n\n<!-- ollama-review-action:inline severity=critical -->',
+            path: 'src/other.ts',
+            user: { login: 'bot' },
+          },
+        ],
         compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
       };
       const chat: Deps['chat'] = async () => ({
@@ -2722,6 +2768,7 @@ describe('run', () => {
           body: 'Still applies.',
         },
       ]);
+      assert.ok(!recorded.deleted.some((call) => call.comment_id === 77));
     });
 
     it('does nothing when no reviewed file changed since the last review', async () => {
