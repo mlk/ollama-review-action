@@ -143,8 +143,9 @@ before pushing:
   skipped/budget-exhausted files, and trimming). Document the authoritative gate (`fail_on` /
   `failed`) and any omissions next to every downstream example. Pending the README
   restructuring tracked in issue #45, only `findings_json` documents per-path scope, and even
-  it still lacks the draft/skip path; complete the rest - and `findings_json`'s draft/skip
-  scope - in the PR that closes issue #45 without exceeding the `context_max_chars` budget.
+  it still lacks the draft/skip and early-exit (no changed files, nothing reviewable, no
+  reviewable file changed) paths; complete the rest - and those `findings_json` scopes - in the
+  PR that closes issue #45 without exceeding the `context_max_chars` budget.
 - **Bound machine-readable outputs by serialized bytes.** Outputs handed through `env:` must
   stay within the Linux per-value limit (~128 KiB) of serialized UTF-8 bytes (`Buffer.byteLength`
   of the JSON), not JS string length - UTF-16 code units undercount surrogate-pair content by
