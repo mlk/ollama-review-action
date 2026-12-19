@@ -177,9 +177,9 @@ before pushing:
   - no reviewable file changed since the last review.
   Draft skips do not gate: they emit neutral outputs, leave the recorded baseline untouched (so
   draft-period changes are not skipped later), and do not re-evaluate the gate - drafts cannot
-  merge, and the next non-draft run (requires `ready_for_review` in the trigger or a later push
-  unless a job-level `draft == false` guard already excludes drafts) reviews files changed
-  since the recorded baseline (or the full diff if none) and re-evaluates the gate against
+  merge, and the next non-draft run requires `ready_for_review` in the trigger or a later push
+  (a job-level `draft == false` guard only blocks draft runner starts), reviews files changed
+  since the recorded baseline (or the full diff if none), and re-evaluates the gate against
   current and carried findings.
   An early return whose persisted state cannot be read does not re-emit carried findings: the
   gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is

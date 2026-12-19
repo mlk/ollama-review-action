@@ -142,16 +142,16 @@ Anything else fails the action at startup with a clear error, before any network
 | `summary` | The overall review summary. |
 | `findings_count` | Number of findings posted as inline comments. |
 | `comment_id` | ID of the pull request comment holding the review summary. |
-| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Draft skips do not gate; unreadable state fails closed. |
+| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Draft skips do not gate; unreadable state fails closed when `fail_on` is set. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if present, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments only); no-ops emit them. Excludes `verify` drops, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - gate on a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; if none fit, output `[]`. Comments stay posted; warn on entry drop or body truncation. Unset until the next pins PR. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments); no-ops emit them. Excludes `verify` drops, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay posted; warn on entry drop or body truncation. Unset until pins PR. |
 
 
 ### Using `findings_json` downstream
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR.
+Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until pins PR.
 
 Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
 
@@ -190,7 +190,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored findings. Default incremental carries inline findings from non-re-reviewed files; no-ops emit them. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental mode carries earlier comments; a full review drops them (deleted if `post_review: true`). Strict gates should check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental carries inline findings from non-re-reviewed files; no-ops emit them. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review drops them (deleted if `post_review: true`). Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request
@@ -204,7 +204,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
     OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
-The review is posted first; the job fails afterwards if the model reported a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips (`review_drafts: false`) do not gate: drafts cannot merge; the next non-draft run (requires `ready_for_review` in the trigger or a later push if no job-level `draft == false` guard) reviews files changed since the last review (or the full diff) and re-evaluates current/carried findings. Combine it with a required status check to block merges.
+The review is posted first; the job fails afterwards if the model reports a finding at or above the threshold, including unanchored "Other observations" findings (set `fail_on_unanchored: false` to gate only on inline findings). If `fail_on` is set and persisted review state cannot be read on an early-return path, the gate fails closed rather than passing. Draft skips (`review_drafts: false`) do not gate: drafts cannot merge; the next non-draft run requires `ready_for_review` in the trigger or a later push (a job-level `draft == false` guard only blocks draft runner starts), then reviews files changed since the last review (or the full diff) and re-evaluates current/carried findings. Combine with a required status check to block merges.
 
 ## Review profiles
 
