@@ -698,16 +698,21 @@ describe('parseInlineFinding', () => {
     assert.equal(parsed?.title, 'Something is wrong');
   });
 
-  it('falls back to the marker-only legacy format and skips comments without severity', () => {
+  it('falls back to the marker-only legacy formats and skips comments without severity', () => {
+    const expected = {
+      path: 'src/keep.ts',
+      line: 1,
+      severity: 'critical' as const,
+      title: 'old finding',
+      body: '',
+    };
+    assert.deepEqual(
+      parseInlineFinding('**old finding**\n\n<!-- ollama-review-action:inline severity=critical -->', 'src/keep.ts', 1),
+      expected,
+    );
     assert.deepEqual(
       parseInlineFinding('**old** <!-- ollama-review-action:inline severity=critical -->', 'src/keep.ts', 1),
-      {
-        path: 'src/keep.ts',
-        line: 1,
-        severity: 'critical',
-        title: 'old',
-        body: '',
-      },
+      { ...expected, title: 'old' },
     );
     assert.equal(
       parseInlineFinding('<!-- ollama-review-action:inline -->just a note', 'src/keep.ts', 1),

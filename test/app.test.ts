@@ -1130,6 +1130,44 @@ describe('run', () => {
     assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
   });
 
+  it('keeps a small blocker when a lower-severity body is huge', async () => {
+    const findings = [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Huge nit',
+        body: 'x'.repeat(1_100_000),
+      },
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'blocker',
+        title: 'Small blocker',
+        body: 'small',
+      },
+    ];
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Findings.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    const parsed = JSON.parse(String(recorded.outputs.findings_json)) as Array<{
+      severity: string;
+      title: string;
+    }>;
+    assert.deepEqual(parsed.map((finding) => finding.title), ['Small blocker']);
+  });
+
   it('keeps a huge blocker truncated when smaller lower-severity findings would fit', async () => {
     const findings = [
       {
@@ -2547,7 +2585,7 @@ describe('run', () => {
         reviewComments: [
           {
             id: 77,
-            body: '**\u{1F7E1} `major` - old finding**\n\nStill applies.\n\n<!-- ollama-review-action:inline severity=major -->',
+            body: '**\u{1F7E1} `major` - old finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=major -->',
             path: 'src/other.ts',
             line: 4,
             user: { login: 'bot' },
@@ -2580,7 +2618,7 @@ describe('run', () => {
         reviewComments: [
           {
             id: 77,
-            body: '**\u{1F534} `critical` - stale finding**\n\nSuperseded.\n\n<!-- ollama-review-action:inline severity=critical -->',
+            body: '**\u{1F534} `critical` - stale finding**\n\nSuperseded.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->',
             path: 'src/app.ts',
             line: 2,
             user: { login: 'bot' },
@@ -2784,6 +2822,22 @@ describe('run', () => {
       assert.doesNotMatch(body, /:merge-base=/);
       assert.equal(recorded.outputs.failed, 'true');
       assert.equal(recorded.outputs.budget_exhausted, 'true');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'file-2.ts',
+          line: 1,
+          severity: 'critical',
+          title: 'Persisted critical',
+          body: 'Still applies.',
+        },
+        {
+          path: 'file-2.ts',
+          line: 1,
+          severity: 'major',
+          title: 'old finding',
+          body: '',
+        },
+      ]);
     });
 
     it('includes persisted unanchored and current anchored findings in findings_json on incremental runs', async () => {
@@ -2805,7 +2859,7 @@ describe('run', () => {
         reviewComments: [
           {
             id: 77,
-            body: '**\u{1F534} `critical` - Old carried finding**\n\nStill applies.\n\n<!-- ollama-review-action:inline severity=critical -->',
+            body: '**\u{1F534} `critical` - Old carried finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->',
             path: 'src/other.ts',
             line: 4,
             user: { login: 'bot' },
@@ -2957,7 +3011,7 @@ describe('run', () => {
     const carriedComment = (severity?: string): Record<string, unknown> => ({
       id: 77,
       body: severity
-        ? `**\u{1F534} \`${severity}\` - old finding**\n\nStill applies.\n\n<!-- ollama-review-action:inline severity=${severity} -->`
+        ? `**\u{1F534} \`${severity}\` - old finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=${severity} -->`
         : '<!-- ollama-review-action:inline -->unparseable legacy comment',
       path: 'src/other.ts',
       line: 4,
@@ -2990,6 +3044,43 @@ describe('run', () => {
       assert.equal(recorded.outputs.failed, 'true');
       assert.equal(recorded.failures.length, 1);
       assert.match(recorded.failures[0] ?? '', /critical/);
+    });
+
+    it('reconstructs a legacy carried inline comment in findings_json', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 77,
+            body: '**old finding**\n\n<!-- ollama-review-action:inline severity=critical -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(
+          recorded,
+          { ...noFindings, loadConfig: () => config({ failOn: 'critical' }) },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/other.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'old finding',
+          body: '',
+        },
+      ]);
     });
 
     it('does not fail the gate on a carried-over comment whose severity cannot be parsed', async () => {
