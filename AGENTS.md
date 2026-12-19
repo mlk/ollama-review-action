@@ -181,12 +181,11 @@ before pushing:
   - no reviewable file changed since the last review;
   - a draft skip under `review_drafts: false`: it leaves the recorded baseline untouched and
     keeps the draft-skip summary, but re-emits carried state and re-evaluates the gate.
-  Draft skips leave the recorded baseline untouched so draft-period changes are re-reviewed
-  after the PR is marked ready. Keep `ready_for_review` in every trigger whose pull requests
-  can turn from draft to ready (including the `pull_request_target` example under "Pull
-  requests from forks"): without it and no later push, a workflow that runs on draft pushes
-  (no job-level `draft == false` guard) leaves the skip run as the head SHA's status check with
-  no ready-state review; with the guard, the check stays unsatisfied until a run.
+  Keep `ready_for_review` in every trigger whose pull requests can turn from draft to ready
+  (including the `pull_request_target` example under "Pull requests from forks"): without it
+  and no later push, a workflow that runs on draft pushes (no job-level `draft == false` guard)
+  leaves the skip run as the head SHA's status check with no ready-state review; with the
+  guard, the check stays unsatisfied until a run.
   An early return whose persisted state cannot be read does not re-emit carried findings: the
   gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
   set - see "Blocking a pull request" in the README. Carried state is as defined under
