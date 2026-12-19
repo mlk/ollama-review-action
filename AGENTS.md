@@ -162,7 +162,9 @@ before pushing:
 - **Every early return must leave persisted state consistent and outputs defined.** If a run
   reads or writes a marker/comment, a no-op or early-return path must not leave a stale marker
   that causes repeated work or the wrong review scope on the next run. Update the marker when
-  the baseline moves, even if there is nothing new to review. A skip/early-return path must
+  the baseline moves, even if there is nothing new to review - except a draft skip, which
+  leaves the recorded baseline untouched so draft-period changes are re-reviewed after the PR
+  is marked ready (see the draft-skip paragraph below). A skip/early-return path must
   set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
   `comment_id=''`, `failed=false`, `budget_exhausted=false`, `findings_json='[]'`), and its
   tests must pin the full outputs object. Exception: the no-op and early-exit paths that
