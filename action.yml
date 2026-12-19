@@ -142,10 +142,11 @@ outputs:
     description: '"true" when max_total_tokens stopped remaining chunks from being reviewed.'
   findings_json:
     description: |
-      Single-line JSON array of findings (anchored current findings plus
-      unanchored findings), each with path, line, end_line (when present),
-      severity, title and body. Always valid JSON (`[]` when empty); bounded to
-      100 KB and trimmed with a warning if needed.
+      Single-line JSON array of active findings (current anchored and
+      unanchored findings plus carried inline findings from non-re-reviewed
+      files), each with path, line, end_line (when present), severity, title
+      and body. Always valid JSON (`[]` when empty); bounded to 100 KB and
+      trimmed with a warning if needed.
 
 runs:
   using: 'node24'

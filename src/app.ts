@@ -6,7 +6,7 @@ import { chunkDiffs, oversizedDiffPaths, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
   compareCommitsSince,
-  fetchCarriedInlineSeverities,
+  fetchCarriedInlineFindings,
   fetchChangedFiles,
   fetchContextFiles,
   fetchMergeBase,
@@ -313,12 +313,20 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         `Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`,
       );
     }
+    const carriedFindings = await fetchCarriedInlineFindings(
+      octokit,
+      pullRequest.number,
+      MARKER_INLINE,
+    );
     deps.setOutput(
       'findings_json',
-      serializeFindingsJson(previous?.unanchoredFindings ?? [], (message) => deps.warning(message)),
+      serializeFindingsJson(
+        [...(previous?.unanchoredFindings ?? []), ...carriedFindings],
+        (message) => deps.warning(message),
+      ),
     );
     const carried = failCandidates(
-      await fetchCarriedInlineSeverities(octokit, pullRequest.number, MARKER_INLINE),
+      carriedFindings.map((finding) => finding.severity),
       'carried',
     );
     const unanchoredCandidates =
@@ -732,7 +740,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   // Severities of the findings that are kept on the pull request from earlier
   // runs (files not re-reviewed). The gate has to count those alongside this
   // run's findings, or a carried-over blocker would stop failing the check.
-  let carriedSeverities: Severity[] = [];
+  let carriedFindings: Finding[] = [];
   if (config.postReview) {
     summaryCommentId = String(
       await upsertSummaryComment(octokit, pullRequest.number, body, MARKER_SUMMARY),
@@ -746,11 +754,11 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       pullRequest.headSha,
       reReviewedPaths,
     );
-    carriedSeverities = result.carriedSeverities;
+    carriedFindings = result.carriedFindings;
   } else {
     deps.info('post_review is false - not posting to GitHub.');
     deps.info(body);
-    carriedSeverities = await fetchCarriedInlineSeverities(
+    carriedFindings = await fetchCarriedInlineFindings(
       octokit,
       pullRequest.number,
       MARKER_INLINE,
@@ -769,7 +777,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
   deps.setOutput(
     'findings_json',
-    serializeFindingsJson([...anchored, ...allUnanchored], (message) => deps.warning(message)),
+    serializeFindingsJson(
+      [...anchored, ...allUnanchored, ...carriedFindings],
+      (message) => deps.warning(message),
+    ),
   );
 
   applyFailGate([
@@ -783,6 +794,6 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           'unanchored',
         )
       : []),
-    ...failCandidates(carriedSeverities, 'carried'),
+    ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
   ]);
 }

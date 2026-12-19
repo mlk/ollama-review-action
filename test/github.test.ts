@@ -501,7 +501,7 @@ describe('replaceInlineComments', () => {
     );
 
     assert.equal(result.posted, 1);
-    assert.deepEqual(result.carriedSeverities, []);
+    assert.deepEqual(result.carriedFindings, []);
     assert.equal(state.created.length, 1);
     assert.equal(state.created[0]?.commit_id, 'sha123');
     assert.equal(state.created[0]?.path, 'src/app.ts');
@@ -611,7 +611,12 @@ describe('replaceInlineComments', () => {
       new Set(['src/changed.ts']),
     );
 
-    assert.deepEqual(result.carriedSeverities, ['critical', 'blocker']);
+    assert.deepEqual(
+      result.carriedFindings.map((finding) => finding.severity),
+      ['critical', 'blocker'],
+    );
+    assert.equal(result.carriedFindings[1]?.title, 'old finding');
+    assert.equal(result.carriedFindings[1]?.body, 'text');
   });
 });
 

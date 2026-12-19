@@ -2,8 +2,8 @@ import { info, warning } from '@actions/core';
 import { context, getOctokit } from '@actions/github';
 
 import { buildFileDiff } from './diff';
-import { parseInlineSeverity, parseSummaryMarker, SummaryMarker } from './render';
-import { FileDiff, Finding, PullRequestContext, RepoContextFile, Severity } from './types';
+import { parseInlineFinding, parseSummaryMarker, SummaryMarker } from './render';
+import { FileDiff, Finding, PullRequestContext, RepoContextFile } from './types';
 
 export interface ReviewComment {
   path: string;
@@ -340,8 +340,32 @@ export async function upsertSummaryComment(
 export interface ReplaceInlineCommentsResult {
   /** Number of new inline comments posted. */
   posted: number;
-  /** Severities of the kept comments whose path is outside `onlyPaths`; their findings still stand. */
-  carriedSeverities: Severity[];
+  /** Findings reconstructed from kept comments whose path is outside `onlyPaths`. */
+  carriedFindings: Finding[];
+}
+
+function carriedFindingFromComment(comment: {
+  path?: string;
+  line?: number | null;
+  original_line?: number | null;
+  start_line?: number | null;
+  original_start_line?: number | null;
+  body?: string | null;
+}): Finding | undefined {
+  if (!comment.path) {
+    return undefined;
+  }
+  const endLine = comment.line ?? comment.original_line ?? undefined;
+  const startLine = comment.start_line ?? comment.original_start_line ?? undefined;
+  const line = startLine ?? endLine ?? 1;
+  return parseInlineFinding(
+    comment.body ?? '',
+    comment.path,
+    line,
+    startLine !== undefined && endLine !== undefined && endLine !== line
+      ? endLine
+      : undefined,
+  );
 }
 
 export async function replaceInlineComments(
@@ -354,7 +378,7 @@ export async function replaceInlineComments(
 ): Promise<ReplaceInlineCommentsResult> {
   const { owner, repo } = ownerRepo();
   const login = await authenticatedLogin(octokit);
-  let carriedSeverities: Severity[] = [];
+  let carriedFindings: Finding[] = [];
 
   try {
     const previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
@@ -374,9 +398,9 @@ export async function replaceInlineComments(
       : mine;
     const staleIds = new Set(stale.map((comment) => comment.id));
     const kept = mine.filter((comment) => !staleIds.has(comment.id));
-    carriedSeverities = kept
-      .map((comment) => parseInlineSeverity(comment.body ?? ''))
-      .filter((severity): severity is Severity => severity !== undefined);
+    carriedFindings = kept
+      .map(carriedFindingFromComment)
+      .filter((finding): finding is Finding => finding !== undefined);
 
     for (const comment of stale) {
       try {
@@ -423,19 +447,20 @@ export async function replaceInlineComments(
   }
 
   info(`Posted ${comments.length} inline comment(s).`);
-  return { posted: comments.length, carriedSeverities };
+  return { posted: comments.length, carriedFindings };
 }
 
 /**
- * Severities of the inline comments this action left on the pull request that
- * are still standing - used when a run posts nothing new but the `fail_on`
- * gate still has to account for findings from earlier runs.
+ * Findings reconstructed from the inline comments this action left on the pull
+ * request that are still standing - used when a run posts nothing new (or
+ * skips re-reviewing a file) so `findings_json` and the `fail_on` gate still
+ * account for findings from earlier runs.
  */
-export async function fetchCarriedInlineSeverities(
+export async function fetchCarriedInlineFindings(
   octokit: ReturnType<typeof getOctokit>,
   pullNumber: number,
   marker: string,
-): Promise<Severity[]> {
+): Promise<Finding[]> {
   const { owner, repo } = ownerRepo();
   const login = await authenticatedLogin(octokit);
 
@@ -453,8 +478,8 @@ export async function fetchCarriedInlineSeverities(
           comment.body?.includes(marker) &&
           (login === undefined || comment.user?.login === login),
       )
-      .map((comment) => parseInlineSeverity(comment.body ?? ''))
-      .filter((severity): severity is Severity => severity !== undefined);
+      .map(carriedFindingFromComment)
+      .filter((finding): finding is Finding => finding !== undefined);
   } catch (error) {
     warning(`Could not list previous inline comments: ${(error as Error).message}`);
     return [];

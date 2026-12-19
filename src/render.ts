@@ -305,6 +305,56 @@ const INLINE_SEVERITY_RE = /<!--\s*ollama-review-action:inline[^>]*?\bseverity=(
 // bolded header line is rendered as `**<emoji> \`severity\` - title**`.
 const HEADER_SEVERITY_RE = /\*\*[^`\n]*`(blocker|critical|major|minor|nit)`/;
 
+const INLINE_FINDING_HEADER_RE =
+  /^\*\*[^`\n]*`(blocker|critical|major|minor|nit)`\s+-\s+(.*)\*\*$/;
+const INLINE_FINDING_STOP_RE =
+  /^(Model-generated suggestion \(review before applying\):|Suggested change: model-generated; review before applying\.|<sub>Model-generated finding - verify against the diff before acting\.<\/sub>|<!--\s*ollama-review-action:inline\b)/;
+
+/**
+ * Reconstructs a finding from an inline comment this action posted, for
+ * carried-over findings on files that were not re-reviewed. Returns undefined
+ * when the comment has no parseable severity.
+ */
+export function parseInlineFinding(
+  body: string,
+  path: string,
+  line: number,
+  endLine?: number,
+): Finding | undefined {
+  const severity = parseInlineSeverity(body);
+  if (!severity) {
+    return undefined;
+  }
+  const lines = body.split('\n');
+  const headerIndex = lines.findIndex((candidate) => INLINE_FINDING_HEADER_RE.test(candidate));
+  let title: string;
+  let bodyLines: string[];
+  if (headerIndex >= 0) {
+    const match = INLINE_FINDING_HEADER_RE.exec(lines[headerIndex] ?? '');
+    title = (match?.[2] ?? '').trim() || 'Carried finding';
+    bodyLines = lines.slice(headerIndex + 1);
+  } else {
+    const stripped = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+    const [first = '', ...rest] = stripped.split('\n');
+    title = first.replace(/^\*\*|\*\*$/g, '').trim() || 'Carried finding';
+    bodyLines = rest;
+  }
+  const stopIndex = bodyLines.findIndex((candidate) =>
+    INLINE_FINDING_STOP_RE.test(candidate.trim()),
+  );
+  const bodyText = (stopIndex >= 0 ? bodyLines.slice(0, stopIndex) : bodyLines)
+    .join('\n')
+    .trim();
+  return {
+    path,
+    line,
+    ...(endLine !== undefined ? { end_line: endLine } : {}),
+    severity,
+    title,
+    body: bodyText,
+  };
+}
+
 /**
  * Reads the severity out of an inline comment posted by this action. Returns
  * undefined when it cannot be determined - callers should treat unknown as

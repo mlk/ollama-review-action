@@ -36168,8 +36168,9 @@ async function run(deps = exports.defaultDeps) {
         if (previousError) {
             deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
         }
-        deps.setOutput('findings_json', serializeFindingsJson(previous?.unanchoredFindings ?? [], (message) => deps.warning(message)));
-        const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
+        const carriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        deps.setOutput('findings_json', serializeFindingsJson([...(previous?.unanchoredFindings ?? []), ...carriedFindings], (message) => deps.warning(message)));
+        const carried = failCandidates(carriedFindings.map((finding) => finding.severity), 'carried');
         const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
             ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
             : [];
@@ -36466,16 +36467,16 @@ async function run(deps = exports.defaultDeps) {
     // Severities of the findings that are kept on the pull request from earlier
     // runs (files not re-reviewed). The gate has to count those alongside this
     // run's findings, or a carried-over blocker would stop failing the check.
-    let carriedSeverities = [];
+    let carriedFindings = [];
     if (config.postReview) {
         summaryCommentId = String(await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, body, render_1.MARKER_SUMMARY));
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, reReviewedPaths);
-        carriedSeverities = result.carriedSeverities;
+        carriedFindings = result.carriedFindings;
     }
     else {
         deps.info('post_review is false - not posting to GitHub.');
         deps.info(body);
-        carriedSeverities = await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        carriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
     }
     try {
         await deps.writeSummary(body);
@@ -36487,13 +36488,13 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('findings_count', anchored.length);
     deps.setOutput('comment_id', summaryCommentId);
     deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
-    deps.setOutput('findings_json', serializeFindingsJson([...anchored, ...allUnanchored], (message) => deps.warning(message)));
+    deps.setOutput('findings_json', serializeFindingsJson([...anchored, ...allUnanchored, ...carriedFindings], (message) => deps.warning(message)));
     applyFailGate([
         ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
         ...(config.failOnUnanchored
             ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
             : []),
-        ...failCandidates(carriedSeverities, 'carried'),
+        ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
     ]);
 }
 
@@ -36868,7 +36869,7 @@ exports.fetchMergeBase = fetchMergeBase;
 exports.compareCommitsSince = compareCommitsSince;
 exports.upsertSummaryComment = upsertSummaryComment;
 exports.replaceInlineComments = replaceInlineComments;
-exports.fetchCarriedInlineSeverities = fetchCarriedInlineSeverities;
+exports.fetchCarriedInlineFindings = fetchCarriedInlineFindings;
 exports.anchorFindings = anchorFindings;
 const core_1 = __nccwpck_require__(7484);
 const github_1 = __nccwpck_require__(3228);
@@ -37087,10 +37088,21 @@ async function upsertSummaryComment(octokit, pullNumber, body, marker) {
     (0, core_1.info)(`Created summary comment ${data.id}.`);
     return data.id;
 }
+function carriedFindingFromComment(comment) {
+    if (!comment.path) {
+        return undefined;
+    }
+    const endLine = comment.line ?? comment.original_line ?? undefined;
+    const startLine = comment.start_line ?? comment.original_start_line ?? undefined;
+    const line = startLine ?? endLine ?? 1;
+    return (0, render_1.parseInlineFinding)(comment.body ?? '', comment.path, line, startLine !== undefined && endLine !== undefined && endLine !== line
+        ? endLine
+        : undefined);
+}
 async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths) {
     const { owner, repo } = ownerRepo();
     const login = await authenticatedLogin(octokit);
-    let carriedSeverities = [];
+    let carriedFindings = [];
     try {
         const previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
             owner,
@@ -37104,9 +37116,9 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             : mine;
         const staleIds = new Set(stale.map((comment) => comment.id));
         const kept = mine.filter((comment) => !staleIds.has(comment.id));
-        carriedSeverities = kept
-            .map((comment) => (0, render_1.parseInlineSeverity)(comment.body ?? ''))
-            .filter((severity) => severity !== undefined);
+        carriedFindings = kept
+            .map(carriedFindingFromComment)
+            .filter((finding) => finding !== undefined);
         for (const comment of stale) {
             try {
                 await octokit.rest.pulls.deleteReviewComment({
@@ -37147,14 +37159,15 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         await octokit.rest.pulls.createReviewComment(payload);
     }
     (0, core_1.info)(`Posted ${comments.length} inline comment(s).`);
-    return { posted: comments.length, carriedSeverities };
+    return { posted: comments.length, carriedFindings };
 }
 /**
- * Severities of the inline comments this action left on the pull request that
- * are still standing - used when a run posts nothing new but the `fail_on`
- * gate still has to account for findings from earlier runs.
+ * Findings reconstructed from the inline comments this action left on the pull
+ * request that are still standing - used when a run posts nothing new (or
+ * skips re-reviewing a file) so `findings_json` and the `fail_on` gate still
+ * account for findings from earlier runs.
  */
-async function fetchCarriedInlineSeverities(octokit, pullNumber, marker) {
+async function fetchCarriedInlineFindings(octokit, pullNumber, marker) {
     const { owner, repo } = ownerRepo();
     const login = await authenticatedLogin(octokit);
     try {
@@ -37167,8 +37180,8 @@ async function fetchCarriedInlineSeverities(octokit, pullNumber, marker) {
         return comments
             .filter((comment) => comment.body?.includes(marker) &&
             (login === undefined || comment.user?.login === login))
-            .map((comment) => (0, render_1.parseInlineSeverity)(comment.body ?? ''))
-            .filter((severity) => severity !== undefined);
+            .map(carriedFindingFromComment)
+            .filter((finding) => finding !== undefined);
     }
     catch (error) {
         (0, core_1.warning)(`Could not list previous inline comments: ${error.message}`);
@@ -37792,6 +37805,7 @@ exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
 exports.sanitizeModelText = sanitizeModelText;
 exports.renderFindingBody = renderFindingBody;
+exports.parseInlineFinding = parseInlineFinding;
 exports.parseInlineSeverity = parseInlineSeverity;
 exports.prepareUnanchoredFindings = prepareUnanchoredFindings;
 exports.parseSummaryMarker = parseSummaryMarker;
@@ -38084,6 +38098,46 @@ const INLINE_SEVERITY_RE = /<!--\s*ollama-review-action:inline[^>]*?\bseverity=(
 // Fallback for comments posted before the marker carried the severity: the
 // bolded header line is rendered as `**<emoji> \`severity\` - title**`.
 const HEADER_SEVERITY_RE = /\*\*[^`\n]*`(blocker|critical|major|minor|nit)`/;
+const INLINE_FINDING_HEADER_RE = /^\*\*[^`\n]*`(blocker|critical|major|minor|nit)`\s+-\s+(.*)\*\*$/;
+const INLINE_FINDING_STOP_RE = /^(Model-generated suggestion \(review before applying\):|Suggested change: model-generated; review before applying\.|<sub>Model-generated finding - verify against the diff before acting\.<\/sub>|<!--\s*ollama-review-action:inline\b)/;
+/**
+ * Reconstructs a finding from an inline comment this action posted, for
+ * carried-over findings on files that were not re-reviewed. Returns undefined
+ * when the comment has no parseable severity.
+ */
+function parseInlineFinding(body, path, line, endLine) {
+    const severity = parseInlineSeverity(body);
+    if (!severity) {
+        return undefined;
+    }
+    const lines = body.split('\n');
+    const headerIndex = lines.findIndex((candidate) => INLINE_FINDING_HEADER_RE.test(candidate));
+    let title;
+    let bodyLines;
+    if (headerIndex >= 0) {
+        const match = INLINE_FINDING_HEADER_RE.exec(lines[headerIndex] ?? '');
+        title = (match?.[2] ?? '').trim() || 'Carried finding';
+        bodyLines = lines.slice(headerIndex + 1);
+    }
+    else {
+        const stripped = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+        const [first = '', ...rest] = stripped.split('\n');
+        title = first.replace(/^\*\*|\*\*$/g, '').trim() || 'Carried finding';
+        bodyLines = rest;
+    }
+    const stopIndex = bodyLines.findIndex((candidate) => INLINE_FINDING_STOP_RE.test(candidate.trim()));
+    const bodyText = (stopIndex >= 0 ? bodyLines.slice(0, stopIndex) : bodyLines)
+        .join('\n')
+        .trim();
+    return {
+        path,
+        line,
+        ...(endLine !== undefined ? { end_line: endLine } : {}),
+        severity,
+        title,
+        body: bodyText,
+    };
+}
 /**
  * Reads the severity out of an inline comment posted by this action. Returns
  * undefined when it cannot be determined - callers should treat unknown as

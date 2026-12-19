@@ -2756,8 +2756,9 @@ describe('run', () => {
         reviewComments: [
           {
             id: 77,
-            body: '**old carried finding**\n\n<!-- ollama-review-action:inline severity=critical -->',
+            body: '**\u{1F534} `critical` - Old carried finding**\n\nStill applies.\n\n<!-- ollama-review-action:inline severity=critical -->',
             path: 'src/other.ts',
+            line: 4,
             user: { login: 'bot' },
           },
         ],
@@ -2793,6 +2794,13 @@ describe('run', () => {
           line: 9,
           severity: 'critical',
           title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+        {
+          path: 'src/other.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Old carried finding',
           body: 'Still applies.',
         },
       ]);
@@ -2900,9 +2908,10 @@ describe('run', () => {
     const carriedComment = (severity?: string): Record<string, unknown> => ({
       id: 77,
       body: severity
-        ? `**old finding**\n\n<!-- ollama-review-action:inline severity=${severity} -->`
+        ? `**\u{1F534} \`${severity}\` - old finding**\n\nStill applies.\n\n<!-- ollama-review-action:inline severity=${severity} -->`
         : '<!-- ollama-review-action:inline -->unparseable legacy comment',
       path: 'src/other.ts',
+      line: 4,
       user: { login: 'bot' },
     });
     const noFindings = {
@@ -2975,6 +2984,15 @@ describe('run', () => {
 
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/other.ts',
+          line: 4,
+          severity: 'blocker',
+          title: 'old finding',
+          body: 'Still applies.',
+        },
+      ]);
       assert.match(recorded.failures[0] ?? '', /blocker/);
       assert.match(recorded.failures[0] ?? '', /carried-over inline finding/);
     });

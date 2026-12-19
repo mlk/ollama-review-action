@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineSeverity, parseSummaryMarker, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, severityEmoji } from '../src/render';
+import { isValidSuggestion, MARKER_INLINE, MARKER_SUMMARY, parseInlineFinding, parseInlineSeverity, parseSummaryMarker, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, severityEmoji } from '../src/render';
 import { Finding } from '../src/types';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -662,5 +662,39 @@ describe('parseInlineSeverity', () => {
 
   it('returns undefined when no severity can be found', () => {
     assert.equal(parseInlineSeverity('<!-- ollama-review-action:inline -->just a note'), undefined);
+  });
+});
+
+describe('parseInlineFinding', () => {
+  it('reconstructs a finding from a rendered comment', () => {
+    const original = finding({ title: 'Broken retry', body: 'Retries can loop.\n\nFix it.' });
+    const parsed = parseInlineFinding(renderFindingBody(original), 'src/other.ts', 4, 6);
+
+    assert.deepEqual(parsed, { ...original, path: 'src/other.ts', line: 4, end_line: 6 });
+  });
+
+  it('stops at the suggestion block and marker when parsing the body', () => {
+    const original = finding({ suggestion: 'return false;' });
+    const parsed = parseInlineFinding(renderFindingBody(original), 'src/app.ts', 10);
+
+    assert.equal(parsed?.body, 'Here is why.');
+    assert.equal(parsed?.title, 'Something is wrong');
+  });
+
+  it('falls back to the marker-only legacy format and skips comments without severity', () => {
+    assert.deepEqual(
+      parseInlineFinding('**old** <!-- ollama-review-action:inline severity=critical -->', 'src/keep.ts', 1),
+      {
+        path: 'src/keep.ts',
+        line: 1,
+        severity: 'critical',
+        title: 'old',
+        body: '',
+      },
+    );
+    assert.equal(
+      parseInlineFinding('<!-- ollama-review-action:inline -->just a note', 'src/keep.ts', 1),
+      undefined,
+    );
   });
 });
