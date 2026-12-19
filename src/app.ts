@@ -18,7 +18,7 @@ import {
 import { ChatMessage, ChatResult, chatCompletion, OllamaClientOptions } from './ollama';
 import { parseKeptIndices, parseReview } from './parse';
 import { buildUserPrompt, buildVerifyPrompt, systemPromptFor, VERIFY_SYSTEM_PROMPT } from './prompt';
-import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, unlistedSkippedCount } from './render';
+import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, sanitizeModelText, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
 import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
 
@@ -125,12 +125,12 @@ interface JsonFinding {
 
 function toJsonFinding(finding: Finding): JsonFinding {
   return {
-    path: finding.path,
+    path: sanitizeModelText(finding.path),
     line: finding.line,
     ...(finding.end_line !== undefined ? { end_line: finding.end_line } : {}),
     severity: finding.severity,
-    title: finding.title,
-    body: finding.body,
+    title: sanitizeModelText(finding.title),
+    body: sanitizeModelText(finding.body),
   };
 }
 

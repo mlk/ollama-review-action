@@ -36014,12 +36014,12 @@ function describeFailSources(sources) {
 const MAX_FINDINGS_JSON_BYTES = 1_000_000;
 function toJsonFinding(finding) {
     return {
-        path: finding.path,
+        path: (0, render_1.sanitizeModelText)(finding.path),
         line: finding.line,
         ...(finding.end_line !== undefined ? { end_line: finding.end_line } : {}),
         severity: finding.severity,
-        title: finding.title,
-        body: finding.body,
+        title: (0, render_1.sanitizeModelText)(finding.title),
+        body: (0, render_1.sanitizeModelText)(finding.body),
     };
 }
 function truncateFindingToFit(entry, maxBytes) {
@@ -37761,6 +37761,7 @@ exports.MAX_SKIPPED_FILES_LISTED = exports.MARKER_INLINE = exports.MARKER_SUMMAR
 exports.unlistedSkippedCount = unlistedSkippedCount;
 exports.severityEmoji = severityEmoji;
 exports.isValidSuggestion = isValidSuggestion;
+exports.sanitizeModelText = sanitizeModelText;
 exports.renderFindingBody = renderFindingBody;
 exports.parseInlineSeverity = parseInlineSeverity;
 exports.prepareUnanchoredFindings = prepareUnanchoredFindings;
@@ -38008,7 +38009,7 @@ function escapeUnclosedHtmlComments(text) {
     }
     return result;
 }
-/** Sanitises model-generated text before it is embedded in markdown comments. */
+/** Sanitises model-generated text before it is embedded in markdown comments or outputs. */
 function sanitizeModelText(text) {
     return neutralizeExternalImages(stripActionMarkers(text));
 }

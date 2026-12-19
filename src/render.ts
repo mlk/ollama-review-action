@@ -251,8 +251,8 @@ function escapeUnclosedHtmlComments(text: string): string {
   return result;
 }
 
-/** Sanitises model-generated text before it is embedded in markdown comments. */
-function sanitizeModelText(text: string): string {
+/** Sanitises model-generated text before it is embedded in markdown comments or outputs. */
+export function sanitizeModelText(text: string): string {
   return neutralizeExternalImages(stripActionMarkers(text));
 }
 

@@ -370,6 +370,15 @@ describe('run', () => {
     assert.equal(inline.length, 1);
     assert.match(String(inline[0]?.body), /Real issue/);
     assert.equal(recorded.outputs.findings_count, 1);
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'major',
+        title: 'Real issue',
+        body: 'Supported by the diff.',
+      },
+    ]);
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /1 finding\./);
   });
@@ -811,6 +820,39 @@ describe('run', () => {
         body: 'Not in the diff.',
       },
     ]);
+  });
+
+  it('sanitises text fields in findings_json', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Sanitised.',
+              findings: [
+                {
+                  path: 'src/app.ts',
+                  line: 2,
+                  severity: 'major',
+                  title: 'Title <!-- ollama-review-action:inline -->',
+                  body: 'Body ![pixel](https://evil.example/p.png)',
+                },
+              ],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    const findings = JSON.parse(String(recorded.outputs.findings_json)) as Array<{
+      title: string;
+      body: string;
+    }>;
+    assert.equal(findings[0]?.title, 'Title ');
+    assert.doesNotMatch(findings[0]?.body ?? '', /!\[pixel\]/);
+    assert.match(findings[0]?.body ?? '', /\[image: pixel\]\(https:\/\/evil\.example\/p\.png\)/);
   });
 
   it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
@@ -2533,6 +2575,14 @@ describe('run', () => {
 
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.created.length, 0);
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: '[]',
+        failed: 'false',
+      });
       assert.ok(logs.some((line) => /leaving the existing review in place/i.test(line)));
     });
 
@@ -2550,6 +2600,14 @@ describe('run', () => {
 
       assert.equal(recorded.prompts.length, 0);
       assert.deepEqual(recorded.compareCalls, ['main...sha123']);
+      assert.deepEqual(recorded.outputs, {
+        summary: '',
+        findings_count: 0,
+        comment_id: '',
+        budget_exhausted: 'false',
+        findings_json: '[]',
+        failed: 'false',
+      });
       assert.ok(logs.some((line) => /not changed/i.test(line)));
     });
 

@@ -144,16 +144,26 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 1 MB: lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. On the currently pinned release this output is unset; the next pins PR removes this note. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. Excludes findings dropped by `verify`, matching the posted comments and `findings_count`. Text fields are sanitised like posted comments. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 1 MB: lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. On the currently pinned release this output is unset; the next pins PR removes this note. |
 
 
 ### Using `findings_json` downstream
 
-<!-- pins PR: rewrite the findings_json gate below for the release that sets this output -->
+<!-- pins PR: drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-On the currently pinned release, `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR moves the pin, at which point the gate becomes active.
+On the currently pinned release, `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR moves the pin and removes the fallback, at which point the gate becomes active.
 
 ```yaml
+name: Ollama Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   review:
     runs-on: ubuntu-latest
@@ -181,7 +191,7 @@ jobs:
           '
 ```
 
-This gate only sees findings from the current run. On incremental runs, findings already posted on files that were not re-reviewed are not included - set `incremental: false` if the gate must see every finding on the pull request.
+This gate sees anchored findings from the current run plus unanchored findings, which persist across incremental runs until their file is re-reviewed or a full review replaces them. Anchored findings on files that were not re-reviewed are not included - set `incremental: false` if the gate must see every finding on the pull request.
 
 
 ## Blocking a pull request
