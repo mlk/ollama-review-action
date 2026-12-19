@@ -2146,6 +2146,35 @@ describe('run', () => {
       assert.match(String(summary?.body), /:sha=sha123/);
     });
 
+    it('excludes a resolved stale finding from outputs and the gate', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 11,
+            body:
+              '**🟡 `major` - Old issue**\n\nBody.\n\n' +
+              '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+              '<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+        threadIds: { 11: 'thread-11' },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
+      });
+
+      await run(deps(recorded, { chat, loadConfig: () => config({ failOn: 'major' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.findings_count, 0);
+    });
+
     it('keeps a matched finding in outputs and the gate without reposting it', async () => {
       const seed = {
         issueComments: [previousSummary],
@@ -3325,7 +3354,7 @@ describe('run', () => {
       ]);
     });
 
-    it('does not carry earlier inline comments on a full review with post_review false', async () => {
+    it('carries earlier inline comments on skipped files during a full review with post_review false', async () => {
       const seed = {
         issueComments: [previousSummary],
         reviewComments: [
@@ -3353,9 +3382,12 @@ describe('run', () => {
         ),
       );
 
-      assert.equal(recorded.outputs.findings_json, '[]');
-      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.failed, 'true');
       assert.equal(recorded.deleted.length, 0);
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+      ]);
     });
 
     it('fails the gate on a carried-over finding even with nothing new to report', async () => {

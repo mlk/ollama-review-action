@@ -738,9 +738,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       pullRequest.number,
       MARKER_INLINE,
     );
-    carriedFindings = reReviewedPaths
-      ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
-      : [];
+    carriedFindings = fetchedCarriedFindings.filter(
+      (finding) => !processedPaths.has(finding.path),
+    );
   }
 
   const body = renderSummaryBody(

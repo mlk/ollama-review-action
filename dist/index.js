@@ -36462,9 +36462,7 @@ async function run(deps = exports.defaultDeps) {
     }
     else {
         const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
-        carriedFindings = reReviewedPaths
-            ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
-            : [];
+        carriedFindings = fetchedCarriedFindings.filter((finding) => !processedPaths.has(finding.path));
     }
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         ...(budgetExhausted
@@ -37218,7 +37216,7 @@ async function threadIdsForComments(octokit, owner, repo, pullNumber, login) {
 }
 async function handleStaleComment(octokit, owner, repo, pullNumber, comment, threadId) {
     const client = octokit;
-    const reply = async () => {
+    try {
         await octokit.rest.pulls.createReplyForReviewComment({
             owner,
             repo,
@@ -37226,32 +37224,21 @@ async function handleStaleComment(octokit, owner, repo, pullNumber, comment, thr
             comment_id: comment.id,
             body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
         });
-    };
+    }
+    catch (error) {
+        (0, core_1.warning)(`Could not mark review comment ${comment.id} as fixed: ${error.message}`);
+        return 'failed';
+    }
     if (threadId && typeof client.graphql === 'function') {
         try {
             await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
-            // Also leave the marker reply so later runs can recognise this as the
-            // action's own dismissal and exclude it from carried findings.
-            try {
-                await reply();
-            }
-            catch (error) {
-                (0, core_1.warning)(`Could not mark resolved review comment ${comment.id} as fixed: ${error.message}`);
-            }
             return 'resolved';
         }
         catch (error) {
             (0, core_1.warning)(`Could not resolve review thread for comment ${comment.id}: ${error.message}`);
         }
     }
-    try {
-        await reply();
-        return 'replied';
-    }
-    catch (error) {
-        (0, core_1.warning)(`Could not mark review comment ${comment.id} as fixed: ${error.message}`);
-        return 'failed';
-    }
+    return 'replied';
 }
 function repliedIdsFor(comments, login) {
     return new Set(comments
@@ -37297,18 +37284,15 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
     const reused = new Set();
     const resolvedThisRun = new Set();
     let resolvedCount = 0;
+    const newFindings = comments.map((comment) => findingFromNewComment(comment));
     for (const previousComment of stale) {
         const thread = threadIds.get(previousComment.id);
         const previousFinding = carriedFindingFromComment(previousComment);
         let matchedIndex = -1;
         if (previousFinding) {
-            matchedIndex = comments.findIndex((next, index) => {
-                if (reused.has(index)) {
-                    return false;
-                }
-                const nextFinding = findingFromNewComment(next);
-                return nextFinding !== undefined && findingsMatch(previousFinding, nextFinding);
-            });
+            matchedIndex = newFindings.findIndex((nextFinding, index) => nextFinding !== undefined &&
+                !reused.has(index) &&
+                findingsMatch(previousFinding, nextFinding));
         }
         if (matchedIndex >= 0) {
             // Reuse the existing comment only while its thread is still open; a

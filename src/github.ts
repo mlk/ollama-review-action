@@ -536,7 +536,7 @@ async function handleStaleComment(
   threadId?: string,
 ): Promise<'resolved' | 'replied' | 'failed'> {
   const client = octokit as unknown as GraphQlClient;
-  const reply = async (): Promise<void> => {
+  try {
     await octokit.rest.pulls.createReplyForReviewComment({
       owner,
       repo,
@@ -544,30 +544,20 @@ async function handleStaleComment(
       comment_id: comment.id,
       body: `This finding appears to be fixed.\n\n${FIXED_REPLY_MARKER}`,
     });
-  };
+  } catch (error) {
+    warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);
+    return 'failed';
+  }
 
   if (threadId && typeof client.graphql === 'function') {
     try {
       await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
-      // Also leave the marker reply so later runs can recognise this as the
-      // action's own dismissal and exclude it from carried findings.
-      try {
-        await reply();
-      } catch (error) {
-        warning(`Could not mark resolved review comment ${comment.id} as fixed: ${(error as Error).message}`);
-      }
       return 'resolved';
     } catch (error) {
       warning(`Could not resolve review thread for comment ${comment.id}: ${(error as Error).message}`);
     }
   }
-  try {
-    await reply();
-    return 'replied';
-  } catch (error) {
-    warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);
-    return 'failed';
-  }
+  return 'replied';
 }
 
 function repliedIdsFor(
@@ -657,19 +647,19 @@ export async function replaceInlineComments(
   const reused = new Set<number>();
   const resolvedThisRun = new Set<string>();
   let resolvedCount = 0;
+  const newFindings = comments.map((comment) => findingFromNewComment(comment));
 
   for (const previousComment of stale) {
     const thread = threadIds.get(previousComment.id);
     const previousFinding = carriedFindingFromComment(previousComment);
     let matchedIndex = -1;
     if (previousFinding) {
-      matchedIndex = comments.findIndex((next, index) => {
-        if (reused.has(index)) {
-          return false;
-        }
-        const nextFinding = findingFromNewComment(next);
-        return nextFinding !== undefined && findingsMatch(previousFinding, nextFinding);
-      });
+      matchedIndex = newFindings.findIndex(
+        (nextFinding, index) =>
+          nextFinding !== undefined &&
+          !reused.has(index) &&
+          findingsMatch(previousFinding, nextFinding),
+      );
     }
     if (matchedIndex >= 0) {
       // Reuse the existing comment only while its thread is still open; a
