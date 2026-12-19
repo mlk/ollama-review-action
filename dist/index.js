@@ -37127,7 +37127,6 @@ function nearby(previous, next) {
 }
 function findingsMatch(previous, next) {
     return (previous.path === next.path &&
-        previous.severity === next.severity &&
         nearby(previous, next) &&
         titlesSimilar(previous.title, next.title));
 }
@@ -37275,17 +37274,21 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         : mine;
     const staleIds = new Set(stale.map((comment) => comment.id));
     const kept = mine.filter((comment) => !staleIds.has(comment.id));
-    carriedFindings = kept
-        .map(carriedFindingFromComment)
-        .filter((finding) => finding !== undefined);
     const repliedIds = new Set(previous
         .filter((comment) => comment.in_reply_to_id !== undefined &&
         comment.in_reply_to_id !== null &&
         comment.body?.includes(FIXED_REPLY_MARKER))
         .map((comment) => comment.in_reply_to_id));
-    const threadIds = stale.length > 0
+    const threadIds = mine.length > 0
         ? await threadIdsForComments(octokit, owner, repo, pullNumber)
         : new Map();
+    const handled = (commentId) => repliedIds.has(commentId) ||
+        threadIds.get(commentId)?.isResolved === true ||
+        threadIds.get(commentId)?.replied === true;
+    carriedFindings = kept
+        .filter((comment) => !handled(comment.id))
+        .map(carriedFindingFromComment)
+        .filter((finding) => finding !== undefined);
     const reused = new Set();
     const resolvedThisRun = new Set();
     let resolvedCount = 0;
@@ -37377,9 +37380,20 @@ async function fetchCarriedInlineFindings(octokit, pullNumber, marker) {
             pull_number: pullNumber,
             per_page: 100,
         });
-        return comments
-            .filter((comment) => comment.body?.includes(marker) &&
-            (login === undefined || comment.user?.login === login))
+        const mine = comments.filter((comment) => comment.body?.includes(marker) && (login === undefined || comment.user?.login === login));
+        const repliedIds = new Set(comments
+            .filter((comment) => comment.in_reply_to_id !== undefined &&
+            comment.in_reply_to_id !== null &&
+            comment.body?.includes(FIXED_REPLY_MARKER))
+            .map((comment) => comment.in_reply_to_id));
+        const threadIds = mine.length > 0
+            ? await threadIdsForComments(octokit, owner, repo, pullNumber)
+            : new Map();
+        const handled = (commentId) => repliedIds.has(commentId) ||
+            threadIds.get(commentId)?.isResolved === true ||
+            threadIds.get(commentId)?.replied === true;
+        return mine
+            .filter((comment) => !handled(comment.id))
             .map(carriedFindingFromComment)
             .filter((finding) => finding !== undefined);
     }

@@ -40,8 +40,6 @@ interface Seed {
     | Error;
   /** Maps review-comment database IDs to review-thread node IDs for resolution. */
   threadIds?: Record<number, string>;
-  /** When set, the resolveReviewThread mutation throws. */
-  resolveError?: Error;
 }
 
 let recorded: Recorded;
@@ -124,17 +122,18 @@ function makeOctokit(
     paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
     graphql: async (query: string, variables?: Record<string, unknown>) => {
       state.graphqlCalls.push({ query, variables: variables ?? {} });
+      if (query.includes('unresolveReviewThread')) {
+        return { unresolveReviewThread: { thread: { id: variables?.threadId, isResolved: false } } };
+      }
       if (query.includes('resolveReviewThread')) {
-        if (seed.resolveError) {
-          throw seed.resolveError;
-        }
         return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
       }
       const nodes = Object.entries(seed.threadIds ?? {}).map(([commentId, threadId]) => ({
         id: threadId,
+        isResolved: false,
         comments: { nodes: [{ databaseId: Number(commentId) }] },
       }));
-      return { repository: { pullRequest: { reviewThreads: { nodes } } } };
+      return { repository: { pullRequest: { reviewThreads: { nodes, pageInfo: { hasNextPage: false } } } } };
     },
     rest: {
       issues: {
