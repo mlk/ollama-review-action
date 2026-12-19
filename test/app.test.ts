@@ -2945,6 +2945,8 @@ describe('run', () => {
 
       await run(deps(recorded, { info: () => {} }, twoFiles, {}, seed));
 
+      assert.equal(recorded.prompts.length, 0);
+      assert.equal(recorded.created.length, 0);
       const raw = String(recorded.outputs.findings_json);
       assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
       assert.ok(JSON.parse(raw).length >= 1);
@@ -3134,6 +3136,39 @@ describe('run', () => {
       assert.deepEqual(recorded.deleted.map((call) => call.comment_id).sort(), [77, 78]);
     });
 
+    it('does not carry earlier inline comments on a full review with post_review false', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          carriedComment('critical'),
+          { ...carriedComment('critical'), id: 78 },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          {
+            ...noFindings,
+            loadConfig: () =>
+              config({
+                failOn: 'critical',
+                incremental: false,
+                excludePaths: ['src/other.ts'],
+                postReview: false,
+              }),
+          },
+          twoFiles,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.deleted.length, 0);
+    });
+
     it('fails the gate on a carried-over finding even with nothing new to report', async () => {
       const seed = {
         issueComments: [previousSummary],
@@ -3212,6 +3247,7 @@ describe('run', () => {
       );
 
       assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.findings_json, '[]');
       assert.equal(recorded.failures.length, 0);
     });
 
