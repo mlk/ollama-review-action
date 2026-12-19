@@ -87,16 +87,23 @@ Cutting a release is therefore two pull requests plus one tag move:
    ```
 
 2. A pull request that moves both pins (`README.md` and `.github/workflows/self-review.yml`) to the
-   SHA the tag now points at (`gh api repos/{owner}/{repo}/commits/v1 --jq .sha`) and removes any
-   pinned-release caveats previously added to the README.
+   SHA the tag now points at (`gh api repos/{owner}/{repo}/commits/v1 --jq .sha`) applies any
+   deferred example updates, and removes any pinned-release caveats previously added to the README
+   plus the `<!-- pins PR: ... -->` markers.
 
 The order matters: tag first, then move the pins, so the pins never point at a commit that is not
 released.
 
 Examples in `README.md` and `.github/workflows/self-review.yml` must stay valid for the
 currently pinned release: never pass inputs or rely on behavior that the pinned SHA does not
-have. Example changes that need a newer release go into the pins PR (step 2 above), not the
-feature PR.
+have. When an example needs a newer release, leave the current valid example in place and mark
+the stale spot with an HTML comment naming the deferred update, for example
+`<!-- pins PR: rewrite for review_drafts -->`. The next pins PR (step 2 above) applies the
+deferred update and removes the marker. Find pending updates with:
+
+```bash
+grep -n '<!-- pins PR:' README.md .github/workflows/self-review.yml
+```
 
 ### Coverage is a floor, not a target
 

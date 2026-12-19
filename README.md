@@ -267,7 +267,7 @@ git tag -fa v1 -m "v1"   # move the existing annotated tag to the merge commit
 git push origin v1 --force
 ```
 
-`v1` is a moving tag - it always points at the release commit. Do not create per-release tags. Then bump the pinned SHA in `README.md` and `.github/workflows/self-review.yml` to the commit the tag now points at, so the example always points at the release it documents. CI fails if those two pins drift apart.
+`v1` is a moving tag - it always points at the release commit. Do not create per-release tags. Then open a pins PR that bumps the pinned SHA in `README.md` and `.github/workflows/self-review.yml` to the commit the tag points at, applies any deferred example updates marked `<!-- pins PR: ... -->` (removing those markers), and removes any pinned-release caveats. CI fails if those two pins drift apart.
 
 ```bash
 gh api repos/mlk/ollama-review-action/commits/v1 --jq .sha
