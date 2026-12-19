@@ -164,37 +164,40 @@ before pushing:
   that causes repeated work or the wrong review scope on the next run. Update the marker when
   the baseline moves, even if there is nothing new to review - except a draft skip, which
   leaves the recorded baseline untouched so draft-period changes are re-reviewed after the PR
-  is marked ready (see the draft-skip path under the exception below). A skip/early-return path must
-  set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
+  is marked ready (see the draft-skip path under the exception below). A skip/early-return
+  path must set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
   `comment_id=''`, `failed=false`, `budget_exhausted=false`, `findings_json='[]'`), and its
   tests must pin the full outputs object. Exception: the no-op and early-exit paths that
-  re-evaluate `fail_on` against carried findings re-emit the active carried state in
-  `findings_json`, set `failed` from that re-evaluation instead of the neutral `false`, and -
-  only on a draft skip - keep the draft-skip message in `summary` instead of the neutral `''`.
-  Carried state consists of carried inline findings reconstructed from posted comments plus
-  persisted unanchored findings from the summary marker, so a downstream gate still sees it on
-  reopen or re-run. Those paths are:
+  re-evaluate `fail_on` - against carried findings when persisted state can be read, or failing
+  closed when it cannot - set `failed` from that re-evaluation instead of the neutral `false`;
+  the paths that can read carried state also re-emit it in `findings_json`, and - only on a
+  draft skip - keep the draft-skip message in `summary` instead of the neutral `''`. Carried
+  state consists of carried inline findings reconstructed from posted comments plus persisted
+  unanchored findings from the summary marker, so a downstream gate still sees it on reopen or
+  re-run. Those paths are:
   - a no-op: the recorded head and merge base are both unchanged;
   - no changed files in the pull request;
   - nothing reviewable left after skipping: every changed file was missing a patch, deleted,
     had zero reviewable lines, was excluded, or was over `max_files`;
   - no reviewable file changed since the last review;
   - a draft skip under `review_drafts: false`: it leaves the recorded baseline untouched and
-    keeps the draft-skip summary, but re-emits carried state and re-evaluates the gate.
-  Keep `ready_for_review` in every trigger whose pull requests can turn from draft to ready
-  (including the `pull_request_target` example under "Pull requests from forks"): without it
-  and no later push, a workflow that runs on draft pushes leaves the skip run as the head SHA's
-  status check with no ready-state review, and with a job-level `draft == false` guard the
-  skipped job still satisfies a required status check, so the PR is likewise mergeable; only
-  `ready_for_review` prevents this in both cases.
-  An early return whose persisted state cannot be read does not re-emit carried findings: the
-  gate fails closed rather than passing, so `failed` is not the neutral `false` when `fail_on` is
-  set - see "Blocking a pull request" in the README. Carried state is as defined under
-  `findings_json` in the README Outputs table. Carried findings always exclude paths re-reviewed
-  this run; with `post_review: false` the stale comments on those paths remain posted but still
-  do not count, for both `findings_json` and `fail_on`. If the currently
-  pinned release leaves outputs unset on a skip path, document that in the README's Outputs
-  table and make the next pins PR remove the note - do not add new unset paths.
+    keeps the draft-skip summary, but re-emits carried state and re-evaluates the gate;
+  - an early return whose persisted state cannot be read: nothing is re-emitted and the gate
+    fails closed (`failed=true` when `fail_on` is set) - see "Blocking a pull request" in the
+    README.
+  Carried state is as defined under `findings_json` in the README Outputs table. Carried
+  findings always exclude paths re-reviewed this run; with `post_review: false` the stale
+  comments on those paths remain posted but still do not count, for both `findings_json` and
+  `fail_on`. If the currently pinned release leaves outputs unset on a skip path, document that
+  in the README's Outputs table and make the next pins PR remove the note - do not add new
+  unset paths.
+- **Keep `ready_for_review` in draft-capable triggers.** Every trigger whose pull requests can
+  turn from draft to ready (including the `pull_request_target` example under "Pull requests
+  from forks") must include `ready_for_review`. Without it and no later push, a workflow that
+  runs on draft pushes leaves the skip run as the head SHA's status check with no ready-state
+  review, and with a job-level `draft == false` guard the skipped job still satisfies a
+  required status check, so the PR is likewise mergeable; only `ready_for_review` prevents
+  this in both cases.
 - **Logs and README claims are part of the contract.** Log skip/early-exit decisions before any
   banner claiming work is starting. Log each failure once, at the point that decides the
   fallback. Say whether this run or the next run falls back, and name the actual

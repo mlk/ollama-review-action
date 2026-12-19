@@ -89,7 +89,7 @@ jobs:
     if: github.event.pull_request.draft == false
 ```
 
-The action never checks out or executes PR code; it only reads the diff via the API. `pull_request_target` still runs with base-repository secrets, so protect it like any workflow holding your API key. The `draft == false` guard avoids starting a runner with those secrets on draft pushes; see `review_drafts` under Inputs. Keep `ready_for_review` in `types` so marking a draft ready triggers a review (see Blocking a pull request).
+The action never checks out or executes PR code; it only reads the diff via the API. `pull_request_target` still runs with base-repository secrets, so protect it like any workflow holding your API key. The `draft == false` guard avoids starting a runner with those secrets on draft pushes; see `review_drafts` under Inputs. Keep `ready_for_review` in `types` so a draft marked ready triggers a review (see Blocking a pull request).
 
 ### Before you trust it with a secret
 
