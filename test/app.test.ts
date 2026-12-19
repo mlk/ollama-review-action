@@ -995,7 +995,7 @@ describe('run', () => {
     assert.equal(parsed[0]?.body, `${prefix}${emoji}`);
   });
 
-  it('drops the remaining finding and emits [] when its non-body fields exceed the findings_json bound', async () => {
+  it('drops findings whose non-body fields exceed the findings_json bound but keeps ones that fit', async () => {
     const findings = [
       {
         path: 'src/app.ts',
@@ -1019,6 +1019,40 @@ describe('run', () => {
         {
           chat: async () => ({
             content: JSON.stringify({ summary: 'Huge title.', findings }),
+          }),
+          loadConfig: () => config({ postReview: false }),
+        },
+        oneFile,
+      ),
+    );
+
+    assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+      {
+        path: 'src/app.ts',
+        line: 2,
+        severity: 'nit',
+        title: 'Small nit',
+        body: 'Small.',
+      },
+    ]);
+    assert.ok(recorded.warnings.some((line) => /findings_json exceeded/i.test(line)));
+  });
+
+  it('emits [] when no finding can fit within the findings_json bound', async () => {
+    const finding = {
+      path: 'src/app.ts',
+      line: 2,
+      severity: 'blocker',
+      title: 'T'.repeat(200_000),
+      body: 'Body.',
+    };
+
+    await run(
+      deps(
+        recorded,
+        {
+          chat: async () => ({
+            content: JSON.stringify({ summary: 'Huge title.', findings: [finding] }),
           }),
           loadConfig: () => config({ postReview: false }),
         },
@@ -1251,7 +1285,15 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
-      findings_json: '[]',
+      findings_json: JSON.stringify([
+        {
+          path: 'src/outside.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]),
       failed: 'true',
     });
     assert.equal(recorded.failures.length, 1);
@@ -1331,7 +1373,15 @@ describe('run', () => {
       findings_count: 0,
       comment_id: '',
       budget_exhausted: 'false',
-      findings_json: '[]',
+      findings_json: JSON.stringify([
+        {
+          path: 'src/outside.ts',
+          line: 4,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]),
       failed: 'false',
     });
     assert.equal(recorded.failures.length, 0);
@@ -2723,17 +2773,16 @@ describe('run', () => {
       assert.ok(logs.some((line) => /not changed/i.test(line)));
     });
 
-    it('emits [] on a no-op even when persisted unanchored findings exist', async () => {
+    it('emits persisted unanchored findings on a no-op while still applying the fail gate', async () => {
+      const persistedUnanchored = {
+        path: 'src/payments/out-of-diff.ts',
+        line: 9,
+        severity: 'critical',
+        title: 'Persisted unanchored',
+        body: 'Still applies.',
+      };
       const unanchoredPayload = Buffer.from(
-        JSON.stringify([
-          {
-            path: 'src/payments/out-of-diff.ts',
-            line: 9,
-            severity: 'critical',
-            title: 'Persisted unanchored',
-            body: 'Still applies.',
-          },
-        ]),
+        JSON.stringify([persistedUnanchored]),
         'utf8',
       ).toString('base64url');
       const seed = {
@@ -2762,7 +2811,9 @@ describe('run', () => {
       );
 
       assert.equal(recorded.prompts.length, 0);
-      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        persistedUnanchored,
+      ]);
       assert.equal(recorded.outputs.failed, 'true');
       assert.match(recorded.failures[0] ?? '', /unanchored finding/);
     });

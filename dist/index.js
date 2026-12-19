@@ -36067,12 +36067,12 @@ function truncateFindingToFit(entry, maxBytes) {
 }
 function serializeFindingsJson(findings, warn) {
     const entries = findings.map(toJsonFinding);
-    const sizes = new Map();
+    const encodedBytes = (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+    const maxEntryBytes = MAX_FINDINGS_JSON_BYTES - 2;
+    const sizes = new Map(entries.map((entry) => [entry, encodedBytes(entry)]));
     let total = 2;
     for (const entry of entries) {
-        const size = Buffer.byteLength(JSON.stringify(entry), 'utf8');
-        sizes.set(entry, size);
-        total += size;
+        total += sizes.get(entry) ?? 0;
     }
     if (entries.length > 1) {
         total += entries.length - 1;
@@ -36080,24 +36080,38 @@ function serializeFindingsJson(findings, warn) {
     if (total <= MAX_FINDINGS_JSON_BYTES) {
         return JSON.stringify(entries);
     }
-    warn(`findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming findings to fit (dropping lowest-severity entries first, truncating a single oversized body if needed).`);
+    warn(`findings_json exceeded the ${MAX_FINDINGS_JSON_BYTES}-byte output limit; trimming findings to fit (dropping entries that cannot fit without a body and lowest-severity entries first, truncating a single oversized body if needed).`);
+    const candidates = entries.filter((entry) => encodedBytes({ ...entry, body: '' }) <= maxEntryBytes);
+    if (candidates.length === 0) {
+        return '[]';
+    }
+    let candidateTotal = 2;
+    for (const entry of candidates) {
+        candidateTotal += sizes.get(entry) ?? 0;
+    }
+    if (candidates.length > 1) {
+        candidateTotal += candidates.length - 1;
+    }
+    if (candidateTotal <= MAX_FINDINGS_JSON_BYTES) {
+        return JSON.stringify(candidates);
+    }
     const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
-    const removalOrder = [...entries].sort((left, right) => types_1.SEVERITIES.indexOf(left.severity) - types_1.SEVERITIES.indexOf(right.severity) ||
+    const removalOrder = [...candidates].sort((left, right) => types_1.SEVERITIES.indexOf(left.severity) - types_1.SEVERITIES.indexOf(right.severity) ||
         (indexByEntry.get(right) ?? 0) - (indexByEntry.get(left) ?? 0));
-    const kept = new Set(entries);
+    const kept = new Set(candidates);
     for (const candidate of removalOrder) {
-        if (total <= MAX_FINDINGS_JSON_BYTES || kept.size <= 1) {
+        if (candidateTotal <= MAX_FINDINGS_JSON_BYTES || kept.size <= 1) {
             break;
         }
         kept.delete(candidate);
-        total -= (sizes.get(candidate) ?? 0) + 1;
+        candidateTotal -= (sizes.get(candidate) ?? 0) + 1;
     }
-    if (total <= MAX_FINDINGS_JSON_BYTES) {
+    if (candidateTotal <= MAX_FINDINGS_JSON_BYTES) {
         return JSON.stringify(entries.filter((entry) => kept.has(entry)));
     }
-    const remaining = entries.find((entry) => kept.has(entry));
+    const remaining = candidates.find((entry) => kept.has(entry));
     const truncated = remaining
-        ? truncateFindingToFit(remaining, MAX_FINDINGS_JSON_BYTES - 2)
+        ? truncateFindingToFit(remaining, maxEntryBytes)
         : undefined;
     return truncated ? JSON.stringify([truncated]) : '[]';
 }
@@ -36154,6 +36168,7 @@ async function run(deps = exports.defaultDeps) {
         if (previousError) {
             deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
         }
+        deps.setOutput('findings_json', serializeFindingsJson(previous?.unanchoredFindings ?? [], (message) => deps.warning(message)));
         const carried = failCandidates(await (0, github_2.fetchCarriedInlineSeverities)(octokit, pullRequest.number, render_1.MARKER_INLINE), 'carried');
         const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
             ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
