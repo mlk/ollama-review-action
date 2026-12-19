@@ -164,7 +164,7 @@ before pushing:
   that causes repeated work or the wrong review scope on the next run. Update the marker when
   the baseline moves, even if there is nothing new to review - except a draft skip, which
   leaves the recorded baseline untouched so draft-period changes are re-reviewed after the PR
-  is marked ready (see the draft-skip paragraph below). A skip/early-return path must
+  is marked ready (see the draft-skip path under the exception below). A skip/early-return path must
   set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
   `comment_id=''`, `failed=false`, `budget_exhausted=false`, `findings_json='[]'`), and its
   tests must pin the full outputs object. Exception: the no-op and early-exit paths that
