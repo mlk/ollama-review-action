@@ -159,13 +159,17 @@ before pushing:
   set the documented action outputs to neutral values (`summary=''`, `findings_count=0`,
   `comment_id=''`, `failed=false`, `budget_exhausted=false`, `findings_json='[]'`), and its
   tests must pin the full outputs object. Exception: the no-op and early-exit paths that
-  re-evaluate `fail_on` against carried findings (a no-op - recorded head and merge base both
-  unchanged; no changed files; nothing reviewable left after skipping - missing patch,
-  deleted, zero reviewable lines, excluded or over max_files; no reviewable file changed
-  since the last review) re-emit the active carried state in `findings_json` and
-  set `failed` from that re-evaluation instead of the neutral `false` - carried inline
-  findings reconstructed from posted comments plus persisted unanchored findings from the
-  summary marker - so a downstream gate still sees them on reopen or re-run. The draft skip is
+  re-evaluate `fail_on` against carried findings re-emit the active carried state in
+  `findings_json` and set `failed` from that re-evaluation instead of the neutral `false` -
+  carried inline findings reconstructed from posted comments plus persisted unanchored
+  findings from the summary marker - so a downstream gate still sees them on reopen or
+  re-run. Those paths are:
+  - a no-op: the recorded head and merge base are both unchanged;
+  - no changed files in the pull request;
+  - nothing reviewable left after skipping: every changed file was missing a patch, deleted,
+    had zero reviewable lines, was excluded, or was over `max_files`;
+  - no reviewable file changed since the last review.
+  The draft skip is
   exempt: it emits neutral outputs and does not re-evaluate the gate - a draft cannot merge,
   and the next non-draft run reviews files changed since the recorded baseline (or the full
   diff if none) and re-evaluates the gate against current and carried findings. An early

@@ -151,9 +151,9 @@ Anything else fails the action at startup with a clear error, before any network
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR activates the gate.
+Pinned release: `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR activates it.
 
-Give the review step from [Setup](#setup) `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
+Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, and `timeout-minutes` guards:
 
 ```yaml
       - id: review
@@ -190,7 +190,7 @@ Give the review step from [Setup](#setup) `id: review` and `incremental: false`,
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's findings except size-bound drops; it replaces persisted ones. Default incremental mode carries inline findings from non-re-reviewed files; no-ops emit them. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental mode carries their earlier comments, while a full review drops them (deleted when `post_review: true`). Strict gates should check `budget_exhausted` too.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see its tradeoff) so the gate sees a full review's findings except size-bound drops; the full review replaces persisted unanchored findings. Default incremental mode carries inline findings from non-re-reviewed files; no-ops emit them. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental mode carries their earlier comments, while a full review drops them (deleted when `post_review: true`). Strict gates should check `budget_exhausted` too.
 
 
 ## Blocking a pull request
