@@ -604,7 +604,7 @@ describe('replaceInlineComments', () => {
       new Set(['src/changed.ts']),
     );
 
-    assert.deepEqual(state.deleted.map((call) => call.comment_id), []);
+    assert.deepEqual(state.deleted, []);
     assert.deepEqual(state.replies.map((call) => call.comment_id), [12]);
     assert.equal(state.created.length, 1);
   });
@@ -1098,6 +1098,8 @@ describe('replaceInlineComments', () => {
 
     assert.equal(result.posted, 1);
     assert.equal(state.created.length, 1);
+    assert.deepEqual(state.deleted, []);
+    assert.equal(state.replies.length, 0);
   });
 
   it('posts a fresh comment when a matched finding sits in a resolved thread', async () => {
