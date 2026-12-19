@@ -2467,6 +2467,59 @@ describe('run', () => {
       assert.equal(recorded.outputs.budget_exhausted, 'true');
     });
 
+    it('includes persisted unanchored and current anchored findings in findings_json on incremental runs', async () => {
+      const unanchoredPayload = Buffer.from(
+        JSON.stringify([
+          {
+            path: 'src/out-of-diff.ts',
+            line: 9,
+            severity: 'critical',
+            title: 'Persisted unanchored',
+            body: 'Still applies.',
+          },
+        ]),
+        'utf8',
+      ).toString('base64url');
+      const marker = `<!-- ollama-review-action:summary:model=glm-5.3:sha=${previousSha}:merge-base=${previousMergeBase}:unanchored=${unanchoredPayload} -->\n## Ollama review\n`;
+      const seed = {
+        issueComments: [{ id: 42, body: marker, user: { login: 'bot' } }],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({
+          summary: 'Found something.',
+          findings: [
+            {
+              path: 'src/app.ts',
+              line: 2,
+              severity: 'major',
+              title: 'New anchored',
+              body: 'In the diff.',
+            },
+          ],
+        }),
+      });
+
+      await run(deps(recorded, { chat }, twoFiles, {}, seed));
+
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        {
+          path: 'src/app.ts',
+          line: 2,
+          severity: 'major',
+          title: 'New anchored',
+          body: 'In the diff.',
+        },
+        {
+          path: 'src/out-of-diff.ts',
+          line: 9,
+          severity: 'critical',
+          title: 'Persisted unanchored',
+          body: 'Still applies.',
+        },
+      ]);
+    });
+
     it('does nothing when no reviewed file changed since the last review', async () => {
       const logs: string[] = [];
       const seed = {

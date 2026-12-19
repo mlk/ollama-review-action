@@ -144,7 +144,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 1 MB: lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 1 MB: lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. On the currently pinned release this output is unset; the next pins PR removes this note. |
 
 
 ### Using `findings_json` downstream
@@ -170,10 +170,12 @@ jobs:
           FINDINGS_JSON: ${{ steps.review.outputs.findings_json || '[]' }}
         run: |
           node -e '
+            const order = ["nit", "minor", "major", "critical", "blocker"];
             const findings = JSON.parse(process.env.FINDINGS_JSON);
             const blocking = findings.some(
               (finding) =>
-                finding.severity === "critical" && finding.path.startsWith("src/payments/"),
+                order.indexOf(finding.severity) >= order.indexOf("critical") &&
+                finding.path.startsWith("src/payments/"),
             );
             if (blocking) process.exit(1);
           '
