@@ -2148,7 +2148,35 @@ describe('run', () => {
       assert.ok(summary, 'expected the summary comment to be updated in place');
       assert.match(String(summary?.body), /Incremental review/);
       assert.match(String(summary?.body), /:sha=sha123/);
-      assert.match(String(summary?.body), /Resolved 1 previously reported finding/);
+    });
+
+    it('reports resolved findings in the summary', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 11,
+            body:
+              '**🟡 `major` - Old issue**\n\nBody.\n\n' +
+              '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+              '<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+        threadIds: { 11: 'thread-11' },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
+      });
+
+      await run(deps(recorded, { chat }, twoFiles, {}, seed));
+
+      const body = String(recorded.updated[0]?.body);
+      assert.match(body, /Resolved 1 previously reported finding/);
+      assert.ok(recorded.graphqlCalls.some((call) => call.query.includes('resolveReviewThread')));
     });
 
     it('falls back to a full review when the branch was force-pushed', async () => {

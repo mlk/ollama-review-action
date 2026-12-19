@@ -378,6 +378,7 @@ function nearby(previous: Finding, next: Finding): boolean {
 function findingsMatch(previous: Finding, next: Finding): boolean {
   return (
     previous.path === next.path &&
+    previous.severity === next.severity &&
     nearby(previous, next) &&
     titlesSimilar(previous.title, next.title)
   );
@@ -420,16 +421,18 @@ interface GraphQlClient {
   graphql?: (query: string, variables?: Record<string, unknown>) => Promise<unknown>;
 }
 
-const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) {
+      reviewThreads(first: 100, after: $after) {
         nodes {
           id
+          isResolved
           comments(first: 50) {
             nodes { databaseId }
           }
         }
+        pageInfo { hasNextPage endCursor }
       }
     }
   }
@@ -441,43 +444,82 @@ const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
   }
 }`;
 
+const UNRESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+  unresolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}`;
+
+interface ThreadInfo {
+  id: string;
+  isResolved: boolean;
+}
+
 async function threadIdsForComments(
   octokit: ReturnType<typeof getOctokit>,
   owner: string,
   repo: string,
   pullNumber: number,
-): Promise<Map<number, string>> {
+): Promise<Map<number, ThreadInfo>> {
   const client = octokit as unknown as GraphQlClient;
   if (typeof client.graphql !== 'function') {
     return new Map();
   }
+  const map = new Map<number, ThreadInfo>();
   try {
-    const result = (await client.graphql(RESOLVE_THREAD_QUERY, {
-      owner,
-      repo,
-      number: pullNumber,
-    })) as {
-      repository?: {
-        pullRequest?: {
-          reviewThreads?: {
-            nodes?: Array<{
-              id: string;
-              comments?: { nodes?: Array<{ databaseId: number }> };
-            }>;
+    let after: string | null = null;
+    for (let page = 0; page < 10; page += 1) {
+      const result = (await client.graphql(RESOLVE_THREAD_QUERY, {
+        owner,
+        repo,
+        number: pullNumber,
+        after,
+      })) as {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              nodes?: Array<{
+                id: string;
+                isResolved: boolean;
+                comments?: { nodes?: Array<{ databaseId: number }> };
+              }>;
+              pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
+            };
           };
         };
       };
-    };
-    const map = new Map<number, string>();
-    for (const thread of result?.repository?.pullRequest?.reviewThreads?.nodes ?? []) {
-      for (const comment of thread.comments?.nodes ?? []) {
-        map.set(comment.databaseId, thread.id);
+      const threads = result?.repository?.pullRequest?.reviewThreads;
+      for (const thread of threads?.nodes ?? []) {
+        for (const comment of thread.comments?.nodes ?? []) {
+          map.set(comment.databaseId, { id: thread.id, isResolved: thread.isResolved });
+        }
       }
+      const pageInfo = threads?.pageInfo;
+      if (!pageInfo?.hasNextPage || !pageInfo.endCursor) {
+        break;
+      }
+      after = pageInfo.endCursor;
     }
-    return map;
   } catch (error) {
     warning(`Could not load review threads for resolution: ${(error as Error).message}`);
-    return new Map();
+  }
+  return map;
+}
+
+async function unresolveThread(
+  octokit: ReturnType<typeof getOctokit>,
+  threadId: string,
+): Promise<boolean> {
+  const client = octokit as unknown as GraphQlClient;
+  if (typeof client.graphql !== 'function') {
+    return false;
+  }
+  try {
+    await client.graphql(UNRESOLVE_THREAD_MUTATION, { threadId });
+    return true;
+  } catch (error) {
+    warning(`Could not reopen review thread ${threadId}: ${(error as Error).message}`);
+    return false;
   }
 }
 
@@ -488,12 +530,12 @@ async function handleStaleComment(
   pullNumber: number,
   comment: { id: number },
   threadId?: string,
-): Promise<boolean> {
+): Promise<'resolved' | 'replied' | 'failed'> {
   const client = octokit as unknown as GraphQlClient;
   if (threadId && typeof client.graphql === 'function') {
     try {
       await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
-      return true;
+      return 'resolved';
     } catch (error) {
       warning(`Could not resolve review thread for comment ${comment.id}: ${(error as Error).message}`);
     }
@@ -506,10 +548,10 @@ async function handleStaleComment(
       comment_id: comment.id,
       body: 'This finding appears to be fixed.',
     });
-    return true;
+    return 'replied';
   } catch (error) {
     warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);
-    return false;
+    return 'failed';
   }
 }
 
@@ -560,11 +602,14 @@ export async function replaceInlineComments(
     .map(carriedFindingFromComment)
     .filter((finding): finding is Finding => finding !== undefined);
 
-  const threadIds = await threadIdsForComments(octokit, owner, repo, pullNumber);
+  const threadIds = stale.length > 0
+    ? await threadIdsForComments(octokit, owner, repo, pullNumber)
+    : new Map<number, ThreadInfo>();
   const reused = new Set<number>();
   let resolvedCount = 0;
 
   for (const previousComment of stale) {
+    const thread = threadIds.get(previousComment.id);
     const previousFinding = carriedFindingFromComment(previousComment);
     let matchedIndex = -1;
     if (previousFinding) {
@@ -577,19 +622,32 @@ export async function replaceInlineComments(
       });
     }
     if (matchedIndex >= 0) {
-      reused.add(matchedIndex);
-    } else {
-      const handled = await handleStaleComment(
-        octokit,
-        owner,
-        repo,
-        pullNumber,
-        previousComment,
-        threadIds.get(previousComment.id),
-      );
-      if (handled) {
-        resolvedCount += 1;
+      if (thread?.isResolved) {
+        // The finding re-appeared inside a resolved thread: reopen it so the
+        // regression is visible again; if that fails, post a fresh comment.
+        const reopened = await unresolveThread(octokit, thread.id);
+        if (reopened) {
+          reused.add(matchedIndex);
+        }
+      } else {
+        reused.add(matchedIndex);
       }
+      continue;
+    }
+    if (thread?.isResolved) {
+      // Already handled on a previous run; leave it alone.
+      continue;
+    }
+    const status = await handleStaleComment(
+      octokit,
+      owner,
+      repo,
+      pullNumber,
+      previousComment,
+      thread?.id,
+    );
+    if (status === 'resolved') {
+      resolvedCount += 1;
     }
   }
 
