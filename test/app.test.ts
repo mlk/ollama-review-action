@@ -855,14 +855,17 @@ describe('run', () => {
     assert.match(findings[0]?.body ?? '', /\[image: pixel\]\(https:\/\/evil\.example\/p\.png\)/);
   });
 
-  it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
-    const findings = Array.from({ length: 120 }, (_, index) => ({
+  const manyFindings = () =>
+    Array.from({ length: 120 }, (_, index) => ({
       path: 'src/app.ts',
       line: 2,
-      severity: index === 0 ? 'blocker' : 'nit',
+      severity: index === 119 ? 'blocker' : 'nit',
       title: `Finding ${index}`,
       body: 'x'.repeat(12000),
     }));
+
+  it('bounds findings_json and logs a warning when it exceeds the size limit', async () => {
+    const findings = manyFindings();
 
     await run(
       deps(
@@ -887,13 +890,7 @@ describe('run', () => {
   });
 
   it('posts inline comments for findings trimmed from findings_json', async () => {
-    const findings = Array.from({ length: 120 }, (_, index) => ({
-      path: 'src/app.ts',
-      line: 2,
-      severity: index === 0 ? 'blocker' : 'nit',
-      title: `Finding ${index}`,
-      body: 'x'.repeat(12000),
-    }));
+    const findings = manyFindings();
 
     await run(
       deps(
