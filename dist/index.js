@@ -37127,6 +37127,7 @@ function nearby(previous, next) {
 }
 function findingsMatch(previous, next) {
     return (previous.path === next.path &&
+        previous.severity === next.severity &&
         nearby(previous, next) &&
         titlesSimilar(previous.title, next.title));
 }
@@ -37204,6 +37205,9 @@ async function threadIdsForComments(octokit, owner, repo, pullNumber, login) {
             if (!pageInfo?.hasNextPage || !pageInfo.endCursor) {
                 break;
             }
+            if (page === 9) {
+                (0, core_1.warning)('Review thread pagination cap (10 pages) reached; some threads were not mapped for resolution.');
+            }
             after = pageInfo.endCursor;
         }
     }
@@ -37247,9 +37251,7 @@ function repliedIdsFor(comments, login) {
         .map((comment) => comment.in_reply_to_id));
 }
 function isHandled(commentId, repliedIds, threadIds) {
-    return (repliedIds.has(commentId) ||
-        threadIds.get(commentId)?.isResolved === true ||
-        threadIds.get(commentId)?.replied === true);
+    return repliedIds.has(commentId) || threadIds.get(commentId)?.replied === true;
 }
 async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths) {
     const { owner, repo } = ownerRepo();
@@ -37301,7 +37303,7 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             // Reuse the existing comment only while its thread is still open; a
             // resolved or replied thread gets a fresh comment so the regression is
             // visible again without disturbing a human's resolution.
-            if (!thread?.isResolved && !thread?.replied) {
+            if (!thread?.isResolved && !thread?.replied && !repliedIds.has(previousComment.id)) {
                 reused.add(matchedIndex);
             }
             continue;

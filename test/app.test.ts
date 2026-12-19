@@ -2176,6 +2176,8 @@ describe('run', () => {
       const body = String(recorded.updated[0]?.body);
       assert.match(body, /Resolved 1 previously reported review thread/);
       assert.ok(recorded.graphqlCalls.some((call) => call.query.includes('resolveReviewThread')));
+      const resolveCall = recorded.graphqlCalls.find((call) => call.query.includes('resolveReviewThread'));
+      assert.equal(resolveCall?.variables?.threadId, 'thread-11');
     });
 
     it('falls back to a full review when the branch was force-pushed', async () => {
