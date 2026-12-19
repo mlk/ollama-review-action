@@ -144,7 +144,7 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reached the `fail_on` threshold. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. Excludes findings dropped by `verify`, matching the posted comments and `findings_count`. Text fields are sanitised like posted comments. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 1 MB: lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. On the currently pinned release this output is unset; the next pins PR removes this note. |
+| `findings_json` | Single-line JSON array of findings (`path`, `line`, `end_line` when present, `severity`, `title`, `body`). Includes anchored findings from this run plus unanchored findings (including persisted unanchored findings carried across incremental runs); unanchored `line` is the model's claimed line and may not exist in the diff. Excludes findings dropped by `verify`, matching the posted comments and `findings_count`. Text fields are sanitised like posted comments. `findings_count` still counts anchored inline comments only. Always valid JSON, `[]` when empty, and emitted even with `post_review: false`. Bounded to 100 KB (under the ~128 KiB per-env-string limit for downstream handoff): lowest-severity findings are dropped until it fits; if a single finding exceeds the bound, its body is truncated. A warning is logged either way. A run that exits as a no-op (recorded head and merge base unchanged, e.g. a reopen) emits `[]` even if persisted unanchored findings exist. On the currently pinned release this output is unset; the next pins PR removes this note. |
 
 
 ### Using `findings_json` downstream
@@ -153,21 +153,9 @@ Anything else fails the action at startup with a clear error, before any network
 
 On the currently pinned release, `findings_json` is unset; `|| '[]'` keeps the workflow valid until the pins PR moves the pin and removes the fallback, at which point the gate becomes active.
 
+Add these steps to the workflow from [Setup](#setup), keeping its `if`, `concurrency`, and `timeout-minutes` guards:
+
 ```yaml
-name: Ollama Review
-
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-
-permissions:
-  contents: read
-  pull-requests: write
-
-jobs:
-  review:
-    runs-on: ubuntu-latest
-    steps:
       - id: review
         uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
         with:

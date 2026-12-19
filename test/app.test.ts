@@ -878,7 +878,7 @@ describe('run', () => {
     );
 
     const raw = String(recorded.outputs.findings_json);
-    assert.ok(Buffer.byteLength(raw, 'utf8') <= 1_000_000);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
     const parsed = JSON.parse(raw) as Array<{ severity: string; body: string }>;
     assert.ok(parsed.length > 0);
     assert.ok(parsed.some((finding) => finding.severity === 'blocker'));
@@ -909,7 +909,7 @@ describe('run', () => {
     );
 
     const raw = String(recorded.outputs.findings_json);
-    assert.ok(Buffer.byteLength(raw, 'utf8') <= 1_000_000);
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 100_000);
     const parsed = JSON.parse(raw) as Array<{ severity: string; title: string; body: string }>;
     assert.equal(parsed.length, 1);
     assert.equal(parsed[0]?.severity, 'blocker');

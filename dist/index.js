@@ -36011,7 +36011,7 @@ function describeFailSources(sources) {
     const sourceLabels = sources.map((source) => labels[source]);
     return `${sourceLabels.slice(0, -1).join(', ')} and ${sourceLabels[sourceLabels.length - 1]} findings`;
 }
-const MAX_FINDINGS_JSON_BYTES = 1_000_000;
+const MAX_FINDINGS_JSON_BYTES = 100_000;
 function toJsonFinding(finding) {
     return {
         path: (0, render_1.sanitizeModelText)(finding.path),

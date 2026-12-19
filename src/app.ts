@@ -112,7 +112,7 @@ function describeFailSources(sources: FailSource[]): string {
   } findings`;
 }
 
-const MAX_FINDINGS_JSON_BYTES = 1_000_000;
+const MAX_FINDINGS_JSON_BYTES = 100_000;
 
 interface JsonFinding {
   path: string;

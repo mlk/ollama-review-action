@@ -145,7 +145,7 @@ outputs:
       Single-line JSON array of findings (anchored current findings plus
       unanchored findings), each with path, line, end_line (when present),
       severity, title and body. Always valid JSON (`[]` when empty); bounded to
-      1 MB and trimmed with a warning if needed.
+      100 KB and trimmed with a warning if needed.
 
 runs:
   using: 'node24'
