@@ -115,6 +115,21 @@ describe('parseReview', () => {
     assert.equal(review.findings[0]?.severity, 'minor');
   });
 
+  it('keeps valid severities verbatim (blocker is not downgraded)', () => {
+    const review = parseReview(
+      JSON.stringify({
+        summary: 's',
+        findings: [
+          { path: 'a.ts', line: 1, severity: 'blocker', title: 't', body: 'b' },
+          { path: 'a.ts', line: 2, severity: 'critical', title: 't', body: 'b' },
+        ],
+      }),
+    );
+
+    assert.equal(review.findings[0]?.severity, 'blocker');
+    assert.equal(review.findings[1]?.severity, 'critical');
+  });
+
   it('keeps end_line only when it is after line', () => {
     const review = parseReview(
       JSON.stringify({

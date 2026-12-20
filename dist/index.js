@@ -37741,9 +37741,6 @@ function normalizeSeverity(value) {
             return lower;
         }
         // Common synonyms seen in the wild.
-        if (['blocker', 'critical'].includes(lower)) {
-            return 'critical';
-        }
         if (['error', 'high', 'important'].includes(lower)) {
             return 'major';
         }
