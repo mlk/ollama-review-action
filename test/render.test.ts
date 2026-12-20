@@ -541,7 +541,7 @@ describe('renderSummaryBody', () => {
       resolvedCount: 1,
     });
 
-    assert.match(body, /Resolved 1 previously reported review thread/);
+    assert.match(body, /Resolved 1 previously reported review thread(?!s)/);
     assert.doesNotMatch(body, /Replied to \d/);
   });
 
