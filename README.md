@@ -252,7 +252,7 @@ You can also add one-off instructions with the `prompt` input:
 
 Before posting, model output is sanitised: action markers are stripped, external markdown images are neutralised into links (images inside fenced code blocks and single-line code spans are preserved; raw `<img>` tags are removed everywhere outside fenced code blocks), and findings/suggestions are labelled as model-generated.
 6. The summary is posted as a sticky pull request comment and each finding is posted as an inline review comment on the changed line.
-7. When the pull request is pushed to again, the action compares the head commit and merge base against the values recorded in the summary comment and re-reviews only the files that changed since then; the rest of the pull request is left alone. If the base was rewritten or retargeted it falls back to a full review. The previous summary comment is edited in place; on re-reviewed files, findings that still reproduce keep their comment, and stale threads get an "appears fixed" reply and are resolved when permitted, so stale reviews never pile up.
+7. When the pull request is pushed to again, the action compares the head commit and merge base against the values recorded in the summary comment and re-reviews only the files that changed since then; the rest of the pull request is left alone. If the base was rewritten or retargeted it falls back to a full review. The previous summary comment is edited in place; on re-reviewed files, findings that still reproduce keep their comment, and stale threads get an "appears fixed" reply and are resolved via `resolveReviewThread` when permitted; the summary reports how many were resolved and how many were replied to without resolving, so stale reviews never pile up.
 
 ## Incremental re-reviews
 

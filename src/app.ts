@@ -736,6 +736,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   // run's findings, or a carried-over blocker would stop failing the check.
   let carriedFindings: Finding[] = [];
   let resolvedCount = 0;
+  let repliedCount = 0;
   if (config.postReview) {
     const result = await replaceInlineComments(
       octokit,
@@ -748,6 +749,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     );
     carriedFindings = result.carriedFindings;
     resolvedCount = result.resolvedCount;
+    repliedCount = result.repliedCount;
   } else {
     const fetchedCarriedFindings = await fetchCarriedInlineFindings(
       octokit,
@@ -779,6 +781,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         ? { incremental: { since: incrementalSince, files: processedFileCount } }
         : {}),
       ...(resolvedCount > 0 ? { resolvedCount } : {}),
+      ...(repliedCount > 0 ? { repliedCount } : {}),
     },
   );
 

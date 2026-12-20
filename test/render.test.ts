@@ -513,6 +513,17 @@ describe('renderSummaryBody', () => {
     assert.match(body, /changed since `fed4321`/);
     assert.match(body, /2 files/);
   });
+
+  it('reports resolved and replied-to thread counts', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 2,
+      repliedCount: 3,
+    });
+
+    assert.match(body, /Resolved 2 previously reported review threads/);
+    assert.match(body, /Replied to 3 previously reported review threads/);
+  });
 });
 
 describe('renderSummaryBody sanitisation', () => {
