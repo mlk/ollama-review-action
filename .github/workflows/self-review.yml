@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # Bump this SHA when cutting a release.
-      - uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+      - uses: mlk/ollama-review-action@c009a6bb12b6ddec409d41b561b780a5d080c458 # v1
         with:
           model: glm-5.3
           context_files: AGENTS.md,README.md
