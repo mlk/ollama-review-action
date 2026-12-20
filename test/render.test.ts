@@ -544,6 +544,28 @@ describe('renderSummaryBody', () => {
     assert.match(body, /Resolved 1 previously reported review thread/);
     assert.doesNotMatch(body, /Replied to \d/);
   });
+
+  it('omits both notes when the counts are explicitly zero', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 0,
+      repliedCount: 0,
+    });
+
+    assert.doesNotMatch(body, /Resolved \d/);
+    assert.doesNotMatch(body, /Replied to \d/);
+  });
+
+  it('renders the singular replied-to note', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 0,
+      repliedCount: 1,
+    });
+
+    assert.doesNotMatch(body, /Resolved \d/);
+    assert.match(body, /Replied to 1 previously reported review thread(?!s)/);
+  });
 });
 
 describe('renderSummaryBody sanitisation', () => {
