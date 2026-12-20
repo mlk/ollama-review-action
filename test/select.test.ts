@@ -60,6 +60,50 @@ describe('selectFiles', () => {
     assert.equal(selected[0]?.path, 'file-0.ts');
   });
 
+  it('keeps the largest changes when over the cap', () => {
+    const files = [
+      diff('tiny.ts', { additions: 1, deletions: 0 }),
+      diff('large-add.ts', { additions: 80, deletions: 0 }),
+      diff('large-del.ts', { additions: 0, deletions: 90 }),
+      diff('mid.ts', { additions: 30, deletions: 20 }),
+    ];
+    const warnings: string[] = [];
+
+    const result = selectFilesWithReasons(files, [], 2, () => {}, (message) => warnings.push(message));
+
+    assert.deepEqual(result.selected.map((file) => file.path), ['large-del.ts', 'large-add.ts']);
+    assert.deepEqual(result.skipped, [
+      { path: 'mid.ts', reason: 'over max_files' },
+      { path: 'tiny.ts', reason: 'over max_files' },
+    ]);
+    assert.deepEqual(warnings, [
+      'Reviewing the 2 largest of 4 changed files (input "max_files").',
+    ]);
+  });
+
+  it('breaks size ties by path when over the cap', () => {
+    const files = [
+      diff('b.ts', { additions: 5, deletions: 5 }),
+      diff('c.ts', { additions: 10, deletions: 0 }),
+      diff('a.ts', { additions: 0, deletions: 10 }),
+    ];
+
+    const result = selectFilesWithReasons(files, [], 2);
+
+    assert.deepEqual(result.selected.map((file) => file.path), ['a.ts', 'b.ts']);
+    assert.deepEqual(result.skipped, [{ path: 'c.ts', reason: 'over max_files' }]);
+  });
+
+  it('keeps the largest changes through selectFiles when over the cap', () => {
+    const files = [
+      diff('tiny.ts', { additions: 1 }),
+      diff('big.ts', { additions: 100 }),
+      diff('mid.ts', { additions: 50 }),
+    ];
+
+    assert.deepEqual(selectFiles(files, [], 2).map((file) => file.path), ['big.ts', 'mid.ts']);
+  });
+
   it('reports each skipped file with its reason', () => {
     const files = [
       diff('src/gone.ts', { status: 'removed' }),
@@ -95,5 +139,25 @@ describe('selectFiles', () => {
   it('keeps everything when under the cap', () => {
     const files = Array.from({ length: 3 }, (_, index) => diff(`file-${index}.ts`));
     assert.equal(selectFiles(files, [], 3).length, 3);
+  });
+
+  it('preserves input order when under the cap', () => {
+    const files = [
+      diff('small.ts', { additions: 1 }),
+      diff('big.ts', { additions: 100 }),
+      diff('mid.ts', { additions: 50 }),
+    ];
+
+    const selected = selectFiles(files, [], 10);
+
+    assert.deepEqual(selected.map((file) => file.path), ['small.ts', 'big.ts', 'mid.ts']);
+  });
+
+  it('preserves input order at exactly the cap', () => {
+    const files = [diff('small.ts', { additions: 1 }), diff('big.ts', { additions: 100 })];
+
+    const selected = selectFiles(files, [], 2);
+
+    assert.deepEqual(selected.map((file) => file.path), ['small.ts', 'big.ts']);
   });
 });

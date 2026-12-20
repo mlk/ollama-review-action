@@ -19,6 +19,7 @@ export function selectFilesWithReasons(
   excludePaths: string[],
   maxFiles: number,
   log: (message: string) => void = info,
+  warn: (message: string) => void = warning,
 ): SelectionResult {
   const selected: FileDiff[] = [];
   const skipped: SkippedFile[] = [];
@@ -48,8 +49,21 @@ export function selectFilesWithReasons(
   }
 
   if (selected.length > maxFiles) {
-    warning(
-      `Reviewing the first ${maxFiles} of ${selected.length} changed files (input "max_files").`,
+    // Sort by change size (descending) so the cap keeps the most substantial
+    // files rather than whatever order GitHub returned them in. A codepoint
+    // path comparison is the tiebreaker so equal-sized files keep a
+    // deterministic order regardless of locale.
+    selected.sort((left, right) => {
+      const size =
+        right.additions + right.deletions - (left.additions + left.deletions);
+      if (size !== 0) {
+        return size;
+      }
+      return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
+    });
+
+    warn(
+      `Reviewing the ${maxFiles} largest of ${selected.length} changed files (input "max_files").`,
     );
     for (const diff of selected.slice(maxFiles)) {
       log(`Skipping ${diff.path}: over max_files (input "max_files").`);
