@@ -36436,20 +36436,20 @@ async function run(deps = exports.defaultDeps) {
     }
     const allUnanchored = preparedUnanchored.findings;
     deps.info(`${anchored.length} anchored finding(s), ${allUnanchored.length} unanchored.`);
-    const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
-        ...(budgetExhausted
-            ? {}
-            : {
-                headSha: pullRequest.headSha || undefined,
-                mergeBaseSha: currentMergeBase,
-            }),
-        unanchoredFindings: allUnanchored,
-        skippedFiles: finalSkippedFiles,
-        budgetSkippedFiles,
-        ...(incrementalSince && !budgetExhausted
-            ? { incremental: { since: incrementalSince, files: processedFileCount } }
-            : {}),
-    });
+    const changedFilePaths = new Set();
+    const processedPathsForComments = new Set(processedPaths);
+    for (const file of files) {
+        if (file.status === 'removed') {
+            continue;
+        }
+        changedFilePaths.add(file.path);
+        if (file.previousPath) {
+            changedFilePaths.add(file.previousPath);
+            if (processedPaths.has(file.path)) {
+                processedPathsForComments.add(file.previousPath);
+            }
+        }
+    }
     const comments = anchored.map((finding) => {
         const comment = {
             path: finding.path,
@@ -36468,18 +36468,37 @@ async function run(deps = exports.defaultDeps) {
     // runs (files not re-reviewed). The gate has to count those alongside this
     // run's findings, or a carried-over blocker would stop failing the check.
     let carriedFindings = [];
+    let resolvedCount = 0;
+    if (config.postReview) {
+        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPathsForComments, changedFilePaths);
+        carriedFindings = result.carriedFindings;
+        resolvedCount = result.resolvedCount;
+    }
+    else {
+        const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
+        carriedFindings = fetchedCarriedFindings.filter((finding) => !processedPathsForComments.has(finding.path));
+    }
+    const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
+        ...(budgetExhausted
+            ? {}
+            : {
+                headSha: pullRequest.headSha || undefined,
+                mergeBaseSha: currentMergeBase,
+            }),
+        unanchoredFindings: allUnanchored,
+        skippedFiles: finalSkippedFiles,
+        budgetSkippedFiles,
+        ...(incrementalSince && !budgetExhausted
+            ? { incremental: { since: incrementalSince, files: processedFileCount } }
+            : {}),
+        ...(resolvedCount > 0 ? { resolvedCount } : {}),
+    });
     if (config.postReview) {
         summaryCommentId = String(await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, body, render_1.MARKER_SUMMARY));
-        const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, reReviewedPaths);
-        carriedFindings = result.carriedFindings;
     }
     else {
         deps.info('post_review is false - not posting to GitHub.');
         deps.info(body);
-        const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
-        carriedFindings = reReviewedPaths
-            ? fetchedCarriedFindings.filter((finding) => !reReviewedPaths.has(finding.path))
-            : [];
     }
     try {
         await deps.writeSummary(body);
@@ -37091,6 +37110,46 @@ async function upsertSummaryComment(octokit, pullNumber, body, marker) {
     (0, core_1.info)(`Created summary comment ${data.id}.`);
     return data.id;
 }
+/** Line distance within which a previous finding is considered the same location. */
+const MATCH_LINE_TOLERANCE = 5;
+/** Hidden marker appended to the fallback "appears fixed" reply. */
+const FIXED_REPLY_MARKER = '<!-- ollama-review-action:appears-fixed -->';
+function normalizedTitle(title) {
+    return title.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+function titlesSimilar(left, right) {
+    const a = normalizedTitle(left);
+    const b = normalizedTitle(right);
+    if (!a || !b) {
+        return false;
+    }
+    if (a === b) {
+        return true;
+    }
+    const longer = a.length >= b.length ? a : b;
+    const shorter = a.length >= b.length ? b : a;
+    return shorter.length >= 8 && longer.includes(shorter);
+}
+function nearby(previous, next) {
+    const previousStart = previous.line;
+    const previousEnd = previous.end_line ?? previous.line;
+    const nextStart = next.line;
+    const nextEnd = next.end_line ?? next.line;
+    return previousEnd >= nextStart - MATCH_LINE_TOLERANCE && nextEnd >= previousStart - MATCH_LINE_TOLERANCE;
+}
+function findingsMatch(previous, next) {
+    return (previous.path === next.path &&
+        previous.severity === next.severity &&
+        nearby(previous, next) &&
+        titlesSimilar(previous.title, next.title));
+}
+function findingFromNewComment(comment) {
+    const line = comment.start_line ?? comment.line;
+    const endLine = comment.start_line !== undefined && comment.line !== comment.start_line
+        ? comment.line
+        : undefined;
+    return (0, render_1.parseInlineFinding)(comment.body, comment.path, line, endLine);
+}
 function carriedFindingFromComment(comment) {
     if (!comment.path) {
         return undefined;
@@ -37102,49 +37161,194 @@ function carriedFindingFromComment(comment) {
         ? endLine
         : undefined);
 }
-async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths) {
+const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 50, after: $after) {
+        nodes {
+          id
+          isResolved
+          comments(first: 50) {
+            nodes {
+              databaseId
+              body
+              author { login }
+            }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}`;
+async function threadIdsForComments(octokit, owner, repo, pullNumber, login) {
+    const client = octokit;
+    if (typeof client.graphql !== 'function') {
+        return new Map();
+    }
+    const map = new Map();
+    try {
+        let after = null;
+        for (let page = 0; page < 10; page += 1) {
+            const result = (await client.graphql(RESOLVE_THREAD_QUERY, {
+                owner,
+                repo,
+                number: pullNumber,
+                after,
+            }));
+            const threads = result?.repository?.pullRequest?.reviewThreads;
+            for (const thread of threads?.nodes ?? []) {
+                const replied = (thread.comments?.nodes ?? []).some((comment, index) => index > 0 &&
+                    comment.body?.includes(FIXED_REPLY_MARKER) &&
+                    (login === undefined || comment.author?.login === login));
+                for (const comment of thread.comments?.nodes ?? []) {
+                    map.set(comment.databaseId, {
+                        id: thread.id,
+                        isResolved: thread.isResolved,
+                        replied,
+                    });
+                }
+            }
+            const pageInfo = threads?.pageInfo;
+            if (!pageInfo?.hasNextPage || !pageInfo.endCursor) {
+                break;
+            }
+            if (page === 9) {
+                (0, core_1.warning)('Review thread pagination cap (10 pages) reached; some threads were not mapped for resolution.');
+            }
+            after = pageInfo.endCursor;
+        }
+    }
+    catch (error) {
+        (0, core_1.warning)(`Could not load review threads for resolution: ${error.message}`);
+    }
+    return map;
+}
+async function handleStaleComment(octokit, owner, repo, pullNumber, comment, threadId) {
+    const client = octokit;
+    try {
+        await octokit.rest.pulls.createReplyForReviewComment({
+            owner,
+            repo,
+            pull_number: pullNumber,
+            comment_id: comment.id,
+            body: `This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n${FIXED_REPLY_MARKER}`,
+        });
+    }
+    catch (error) {
+        (0, core_1.warning)(`Could not mark review comment ${comment.id} as fixed: ${error.message}`);
+        return 'failed';
+    }
+    if (threadId && typeof client.graphql === 'function') {
+        try {
+            await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+            return 'resolved';
+        }
+        catch (error) {
+            (0, core_1.warning)(`Could not resolve review thread for comment ${comment.id}: ${error.message}`);
+        }
+    }
+    return 'replied';
+}
+function repliedIdsFor(comments, login) {
+    return new Set(comments
+        .filter((comment) => comment.in_reply_to_id !== undefined &&
+        comment.in_reply_to_id !== null &&
+        comment.body?.includes(FIXED_REPLY_MARKER) &&
+        (login === undefined || comment.user?.login === login))
+        .map((comment) => comment.in_reply_to_id));
+}
+function isHandled(commentId, repliedIds, threadIds) {
+    return repliedIds.has(commentId) || threadIds.get(commentId)?.replied === true;
+}
+async function replaceInlineComments(octokit, pullNumber, comments, marker, headSha, onlyPaths, diffPaths) {
     const { owner, repo } = ownerRepo();
     const login = await authenticatedLogin(octokit);
     let carriedFindings = [];
+    let previous = [];
     try {
-        const previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
+        previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
             owner,
             repo,
             pull_number: pullNumber,
             per_page: 100,
         });
-        const mine = previous.filter((comment) => comment.body?.includes(marker) && (login === undefined || comment.user?.login === login));
-        const stale = onlyPaths
-            ? mine.filter((comment) => (comment.path ? onlyPaths.has(comment.path) : true))
-            : mine;
-        const staleIds = new Set(stale.map((comment) => comment.id));
-        const kept = mine.filter((comment) => !staleIds.has(comment.id));
-        carriedFindings = kept
-            .map(carriedFindingFromComment)
-            .filter((finding) => finding !== undefined);
-        for (const comment of stale) {
-            try {
-                await octokit.rest.pulls.deleteReviewComment({
-                    owner,
-                    repo,
-                    comment_id: comment.id,
-                });
-            }
-            catch (error) {
-                (0, core_1.warning)(`Could not remove the previous inline comment ${comment.id}: ${error.message}`);
-            }
-        }
-        if (stale.length > 0) {
-            (0, core_1.info)(`Removed ${stale.length} inline comment(s) from the previous run.`);
-        }
-        if (kept.length > 0) {
-            (0, core_1.info)(`Kept ${kept.length} inline comment(s) on files not re-reviewed in this run.`);
-        }
     }
     catch (error) {
         (0, core_1.warning)(`Could not list previous inline comments: ${error.message}`);
     }
-    for (const comment of comments) {
+    const mine = previous.filter((comment) => comment.body?.includes(marker) && (login === undefined || comment.user?.login === login));
+    const stale = onlyPaths === undefined && diffPaths === undefined
+        ? mine
+        : mine.filter((comment) => !comment.path ||
+            onlyPaths?.has(comment.path) ||
+            (diffPaths !== undefined && !diffPaths.has(comment.path)));
+    const staleIds = new Set(stale.map((comment) => comment.id));
+    const kept = mine.filter((comment) => !staleIds.has(comment.id));
+    const repliedIds = repliedIdsFor(previous, login);
+    const threadIds = mine.length > 0
+        ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
+        : new Map();
+    carriedFindings = kept
+        .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
+        .map(carriedFindingFromComment)
+        .filter((finding) => finding !== undefined);
+    const reused = new Set();
+    const resolvedThisRun = new Set();
+    const reusedThreads = new Set();
+    let resolvedCount = 0;
+    const newFindings = comments.map((comment) => findingFromNewComment(comment));
+    for (const previousComment of stale) {
+        const thread = threadIds.get(previousComment.id);
+        const previousFinding = carriedFindingFromComment(previousComment);
+        let matchedIndex = -1;
+        if (previousFinding) {
+            matchedIndex = newFindings.findIndex((nextFinding, index) => nextFinding !== undefined &&
+                !reused.has(index) &&
+                findingsMatch(previousFinding, nextFinding));
+        }
+        if (matchedIndex >= 0) {
+            // Reuse the existing comment only while its thread is still open; a
+            // resolved or replied thread gets a fresh comment so the regression is
+            // visible again without disturbing a human's resolution.
+            if (!thread?.isResolved && !thread?.replied && !repliedIds.has(previousComment.id)) {
+                reused.add(matchedIndex);
+                if (thread) {
+                    reusedThreads.add(thread.id);
+                }
+            }
+            continue;
+        }
+        if (thread?.isResolved ||
+            thread?.replied ||
+            repliedIds.has(previousComment.id) ||
+            (thread && (resolvedThisRun.has(thread.id) || reusedThreads.has(thread.id)))) {
+            // Already handled on a previous run (or by a sibling comment sharing
+            // this thread); leave it alone.
+            continue;
+        }
+        const status = await handleStaleComment(octokit, owner, repo, pullNumber, previousComment, thread?.id);
+        if (status === 'resolved') {
+            if (thread) {
+                resolvedThisRun.add(thread.id);
+            }
+            resolvedCount += 1;
+        }
+    }
+    let posted = 0;
+    for (let index = 0; index < comments.length; index += 1) {
+        if (reused.has(index)) {
+            continue;
+        }
+        const comment = comments[index];
+        if (!comment) {
+            continue;
+        }
         const payload = {
             owner,
             repo,
@@ -37160,9 +37364,10 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             payload.start_side = comment.start_side ?? 'RIGHT';
         }
         await octokit.rest.pulls.createReviewComment(payload);
+        posted += 1;
     }
-    (0, core_1.info)(`Posted ${comments.length} inline comment(s).`);
-    return { posted: comments.length, carriedFindings };
+    (0, core_1.info)(`Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`);
+    return { posted, carriedFindings, resolvedCount };
 }
 /**
  * Findings reconstructed from the inline comments this action left on the pull
@@ -37180,9 +37385,13 @@ async function fetchCarriedInlineFindings(octokit, pullNumber, marker) {
             pull_number: pullNumber,
             per_page: 100,
         });
-        return comments
-            .filter((comment) => comment.body?.includes(marker) &&
-            (login === undefined || comment.user?.login === login))
+        const mine = comments.filter((comment) => comment.body?.includes(marker) && (login === undefined || comment.user?.login === login));
+        const repliedIds = repliedIdsFor(comments, login);
+        const threadIds = mine.length > 0
+            ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
+            : new Map();
+        return mine
+            .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
             .map(carriedFindingFromComment)
             .filter((finding) => finding !== undefined);
     }
@@ -38315,6 +38524,10 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
     if (options.incremental) {
         const { since, files } = options.incremental;
         lines.push(`_Incremental review: only the ${files} file${files === 1 ? '' : 's'} that changed since \`${since.slice(0, 7)}\` were re-reviewed; findings on unchanged files are from the previous review._`);
+        lines.push('');
+    }
+    if (options.resolvedCount) {
+        lines.push(`_Resolved ${options.resolvedCount} previously reported review thread${options.resolvedCount === 1 ? '' : 's'} that this run could not re-confirm._`);
         lines.push('');
     }
     if (preparedUnanchored.findings.length > 0) {

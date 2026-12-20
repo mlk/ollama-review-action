@@ -23,6 +23,8 @@ interface Recorded {
   systemPrompts: string[];
   refs: Array<string | undefined>;
   compareCalls: string[];
+  replies: Array<Record<string, unknown>>;
+  graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }>;
 }
 
 interface Seed {
@@ -36,6 +38,8 @@ interface Seed {
   mergeBaseCompare?:
     | { behind_by?: number; files?: Array<{ filename: string; previous_filename?: string }> }
     | Error;
+  /** Maps review-comment database IDs to review-thread node IDs for resolution. */
+  threadIds?: Record<number, string>;
 }
 
 let recorded: Recorded;
@@ -53,6 +57,8 @@ function emptyRecorded(): Recorded {
     systemPrompts: [],
     refs: [],
     compareCalls: [],
+    replies: [],
+    graphqlCalls: [],
   };
 }
 
@@ -114,6 +120,18 @@ function makeOctokit(
 
   return {
     paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+    graphql: async (query: string, variables?: Record<string, unknown>) => {
+      state.graphqlCalls.push({ query, variables: variables ?? {} });
+      if (query.includes('resolveReviewThread')) {
+        return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
+      }
+      const nodes = Object.entries(seed.threadIds ?? {}).map(([commentId, threadId]) => ({
+        id: threadId,
+        isResolved: false,
+        comments: { nodes: [{ databaseId: Number(commentId) }] },
+      }));
+      return { repository: { pullRequest: { reviewThreads: { nodes, pageInfo: { hasNextPage: false } } } } };
+    },
     rest: {
       issues: {
         listComments: listIssueComments,
@@ -137,6 +155,10 @@ function makeOctokit(
         createReviewComment: async (params: Record<string, unknown>) => {
           state.created.push(params);
           return { data: { id: 200 } };
+        },
+        createReplyForReviewComment: async (params: Record<string, unknown>) => {
+          state.replies.push(params);
+          return { data: { id: 300 } };
         },
       },
       users: {
@@ -2113,13 +2135,117 @@ describe('run', () => {
       assert.match(prompt, /src\/app\.ts/);
       assert.doesNotMatch(prompt, /src\/other\.ts/);
 
-      // Only the stale comment on the re-reviewed file is replaced.
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [11]);
+      // The stale comment on the re-reviewed file is resolved (not deleted);
+      // the kept comment on the other file is left alone.
+      assert.deepEqual(recorded.deleted, []);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id), [11]);
 
       const summary = recorded.updated[0];
       assert.ok(summary, 'expected the summary comment to be updated in place');
       assert.match(String(summary?.body), /Incremental review/);
       assert.match(String(summary?.body), /:sha=sha123/);
+    });
+
+    it('excludes a resolved stale finding from outputs and the gate', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 11,
+            body:
+              '**🟡 `major` - Old issue**\n\nBody.\n\n' +
+              '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+              '<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+        threadIds: { 11: 'thread-11' },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
+      });
+
+      await run(deps(recorded, { chat, loadConfig: () => config({ failOn: 'major' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.findings_json, '[]');
+      assert.equal(recorded.outputs.findings_count, 0);
+    });
+
+    it('keeps a matched finding in outputs and the gate without reposting it', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 11,
+            body:
+              '**🟡 `major` - Same finding**\n\nStill applies.\n\n' +
+              '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+              '<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({
+          summary: 'Still found.',
+          findings: [
+            { path: 'src/app.ts', line: 2, severity: 'major', title: 'Same finding', body: 'Still applies.' },
+          ],
+        }),
+      });
+
+      await run(deps(recorded, { chat, loadConfig: () => config({ failOn: 'major' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.outputs.findings_count, 1);
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        { path: 'src/app.ts', line: 2, severity: 'major', title: 'Same finding', body: 'Still applies.' },
+      ]);
+      assert.equal(recorded.created.filter((call) => 'path' in call).length, 0);
+      assert.equal(recorded.replies.length, 0);
+    });
+
+    it('reports resolved findings in the summary', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        reviewComments: [
+          {
+            id: 11,
+            body:
+              '**🟡 `major` - Old issue**\n\nBody.\n\n' +
+              '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+              '<!-- ollama-review-action:inline severity=major -->',
+            path: 'src/app.ts',
+            line: 2,
+            user: { login: 'bot' },
+          },
+        ],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+        threadIds: { 11: 'thread-11' },
+      };
+      const chat: Deps['chat'] = async () => ({
+        content: JSON.stringify({ summary: 'Nothing found.', findings: [] }),
+      });
+
+      await run(deps(recorded, { chat }, twoFiles, {}, seed));
+
+      const body = String(recorded.updated[0]?.body);
+      assert.match(body, /Resolved 1 previously reported review thread/);
+      assert.ok(recorded.graphqlCalls.some((call) => call.query.includes('resolveReviewThread')));
+      const resolveCall = recorded.graphqlCalls.find((call) => call.query.includes('resolveReviewThread'));
+      assert.equal(resolveCall?.variables?.threadId, 'thread-11');
+      const lookup = recorded.graphqlCalls.find((call) => !call.query.includes('resolveReviewThread'));
+      assert.ok(lookup);
+      assert.equal(lookup?.variables.owner, 'owner');
+      assert.equal(lookup?.variables.repo, 'repo');
+      assert.equal(lookup?.variables.number, 7);
     });
 
     it('falls back to a full review when the branch was force-pushed', async () => {
@@ -2852,7 +2978,7 @@ describe('run', () => {
       );
 
       assert.equal(calls, 2);
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id), [10, 11]);
       const body = String(recorded.updated[0]?.body);
       assert.match(body, /### Not reviewed \(budget\)/);
       assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
@@ -2915,7 +3041,7 @@ describe('run', () => {
       assert.equal(recorded.created.filter((call) => 'issue_number' in call).length, 0);
       assert.equal(recorded.updated.length, 1);
       assert.equal(recorded.updated[0]?.comment_id, 42);
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id), [10, 11]);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id), [10, 11]);
       const body = String(recorded.updated[0]?.body);
       assert.match(body, /### Not reviewed \(budget\)/);
       assert.match(body, /`file-2\.ts` - max_total_tokens budget reached/);
@@ -3192,7 +3318,7 @@ describe('run', () => {
       }),
     };
 
-    it('does not carry earlier inline comments on a full review, even for skipped files', async () => {
+    it('carries earlier inline comments on skipped files during a full review', async () => {
       const seed = {
         issueComments: [previousSummary],
         reviewComments: [
@@ -3219,12 +3345,16 @@ describe('run', () => {
         ),
       );
 
-      assert.equal(recorded.outputs.findings_json, '[]');
-      assert.equal(recorded.outputs.failed, 'false');
-      assert.deepEqual(recorded.deleted.map((call) => call.comment_id).sort(), [77, 78]);
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.deepEqual(recorded.deleted, []);
+      assert.deepEqual(recorded.replies.map((call) => call.comment_id).sort(), []);
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+      ]);
     });
 
-    it('does not carry earlier inline comments on a full review with post_review false', async () => {
+    it('carries earlier inline comments on skipped files during a full review with post_review false', async () => {
       const seed = {
         issueComments: [previousSummary],
         reviewComments: [
@@ -3252,9 +3382,12 @@ describe('run', () => {
         ),
       );
 
-      assert.equal(recorded.outputs.findings_json, '[]');
-      assert.equal(recorded.outputs.failed, 'false');
+      assert.equal(recorded.outputs.failed, 'true');
       assert.equal(recorded.deleted.length, 0);
+      assert.deepEqual(JSON.parse(String(recorded.outputs.findings_json)), [
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+        { path: 'src/other.ts', line: 4, severity: 'critical', title: 'old finding', body: 'Still applies.' },
+      ]);
     });
 
     it('fails the gate on a carried-over finding even with nothing new to report', async () => {

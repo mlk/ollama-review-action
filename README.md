@@ -113,13 +113,13 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `context_max_chars` | `12000` | Maximum characters per context file before it is truncated. |
 | `reasoning_effort` | model default | Thinking budget for reasoning models: `low`, `medium`, `high`. |
 | `temperature` | `0.2` | Sampling temperature. |
-| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on non-re-reviewed files. |
-| `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They are recorded in the summary comment and, like inline comments, persist across incremental runs until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
+| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on files not processed this run (including skipped files); threads the action marked 'appears fixed' are excluded. |
+| `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They persist across incremental runs (recorded in the summary comment) until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
-| `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add nothing, and earlier inline comments are not carried). |
-| `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at. If the verify call fails, the original findings are posted and a warning is logged. Verify tokens count toward the usage footer. The overall summary text comes from the first pass and is not re-checked; it may mention a finding the verify pass dropped. |
-| `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline from the summary marker so the next run performs a full review (if the budget keeps tripping at the same chunk, later files are not reviewed until it is raised). |
-| `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `github.event.pull_request.draft == false` condition still works and is redundant for model spend when this is `false`, but keeping it also avoids starting a runner on every draft push; remove it only together with setting this to `true` to review drafts. The `ready_for_review` trigger behaviour is unchanged. |
+| `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add no new entries, but their earlier inline comments are carried). |
+| `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at; on failure the original findings are posted with a warning. Verify tokens count toward the usage footer. The summary text comes from the first pass and is not re-checked. |
+| `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline so the next run is a full review (raise the budget if it keeps tripping at the same chunk). |
+| `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `draft == false` condition is redundant for model spend when this is `false`, but still avoids starting a runner on draft pushes; remove it only with setting this to `true`. The `ready_for_review` trigger behaviour is unchanged. |
 
 ## The Ollama host and TLS
 
@@ -140,18 +140,18 @@ Anything else fails the action at startup with a clear error, before any network
 | Output | Description |
 | --- | --- |
 | `summary` | The overall review summary. |
-| `findings_count` | Number of findings posted as inline comments. |
+| `findings_count` | Number of findings reported as inline comments, including matched findings whose existing comment was kept. |
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Unreadable state fails closed when `fail_on` is set; draft skips re-evaluate the gate against carried findings. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from comments on non-re-reviewed files; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (this run's anchored comments); no-ops do too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux env ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay posted; warn on drop or body truncation. Unset until pins PR. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from not-processed-this-run comments; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (anchored comments, newly posted or kept); no-ops too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Threads the action marked 'appears fixed' are excluded from carried findings. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or body truncation. Unset until pins PR. |
 
 
 ### Using `findings_json` downstream
 
 <!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
 
-Pinned release: `findings_json` unset; `|| '[]'` keeps workflow valid until pins PR.
+Pinned release: `findings_json` unset; `|| '[]'` keeps it valid until pins PR.
 
 Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, `timeout-minutes` guards:
 
@@ -190,7 +190,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried inline findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no entries; incremental carries earlier comments; a full review drops them (deleted if `post_review: true`). Strict gates should check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no new entries, but their earlier inline comments are carried; on reviewed files a run re-matches earlier comments (kept if the finding still reproduces, else resolved or replied to). Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request
@@ -259,14 +259,14 @@ You can also add one-off instructions with the `prompt` input:
 
 Before posting, model output is sanitised: action markers are stripped, external markdown images are neutralised into links (images inside fenced code blocks and single-line code spans are preserved; raw `<img>` tags are removed everywhere outside fenced code blocks), and findings/suggestions are labelled as model-generated.
 6. The summary is posted as a sticky pull request comment and each finding is posted as an inline review comment on the changed line.
-7. When the pull request is pushed to again, the action compares the head commit and merge base against the values recorded in the summary comment and re-reviews only the files that changed since then; the rest of the pull request is left alone. If the base was rewritten or retargeted it falls back to a full review. The previous summary comment is edited in place and the inline comments for the re-reviewed files are replaced, so a busy pull request does not fill up with stale reviews.
+7. When the pull request is pushed to again, the action compares the head commit and merge base against the values recorded in the summary comment and re-reviews only the files that changed since then; the rest of the pull request is left alone. If the base was rewritten or retargeted it falls back to a full review. The previous summary comment is edited in place; on re-reviewed files, findings that still reproduce keep their comment, and stale threads get an "appears fixed" reply and are resolved when permitted, so stale reviews never pile up.
 
 ## Incremental re-reviews
 
 On a `synchronize` event the action does not blindly re-review the whole pull request. It records the head commit SHA and the merge base of the base...head comparison it reviewed in the sticky summary comment, and on the next run compares them against the current head and merge base:
 
 - Files that changed since that commit are re-reviewed; the rest keep the findings from the previous review.
-- Inline comments on files that were not re-reviewed are left in place; only comments on re-reviewed files are removed and reposted.
+- Inline comments on non-re-reviewed files remain. On re-reviewed files, findings that still reproduce (same file, nearby line, similar title, same severity) keep their comment while its thread is open (a matched finding in a resolved or replied thread gets a fresh comment), and stale threads get an "appears fixed" reply and are resolved via `resolveReviewThread` when permitted; the summary reports how many were resolved.
 - If the branch history was rewritten (a force-push or rebase), or the comparison fails for any reason, the action logs why and falls back to a full review instead of erroring.
 - If the merge base moved in a way that invalidates the baseline - the old merge base is no longer an ancestor of the new one (the base was force-pushed, rebased, or the pull request was retargeted to an unrelated base) - the action logs why and falls back to a full review. A retarget to a base whose merge base still descends from the old one continues incrementally, re-reviewing files changed in either the merge-base delta or the head delta.
 - A base that only advanced normally (including a merge of the base branch into the pull request) does not trigger a full review; it continues from the previous head, as long as the old merge base is still an ancestor of the new one.

@@ -16,6 +16,8 @@ interface FakeState {
   created: Array<Record<string, unknown>>;
   updated: Array<Record<string, unknown>>;
   deleted: Array<Record<string, unknown>>;
+  replies: Array<Record<string, unknown>>;
+  graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }>;
 }
 
 function createOctokit(state: FakeState): ReturnType<typeof github.getOctokit> {
@@ -27,6 +29,13 @@ function createOctokit(state: FakeState): ReturnType<typeof github.getOctokit> {
     paginate: async (fn: () => Promise<{ data: unknown[] }>) => {
       const result = await fn();
       return result.data;
+    },
+    graphql: async (query: string, variables?: Record<string, unknown>) => {
+      state.graphqlCalls.push({ query, variables: variables ?? {} });
+      if (query.includes('resolveReviewThread')) {
+        return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
+      }
+      return { repository: { pullRequest: { reviewThreads: { nodes: [] } } } };
     },
     rest: {
       issues: {
@@ -61,6 +70,10 @@ function createOctokit(state: FakeState): ReturnType<typeof github.getOctokit> {
           state.created.push(params);
           return { data: { id: 200 } };
         },
+        createReplyForReviewComment: async (params: Record<string, unknown>) => {
+          state.replies.push(params);
+          return { data: { id: 300 } };
+        },
       },
       users: {
         getAuthenticated: async () => ({ data: { login: 'bot' } }),
@@ -70,7 +83,7 @@ function createOctokit(state: FakeState): ReturnType<typeof github.getOctokit> {
 }
 
 function emptyState(): FakeState {
-  return { issueComments: [], reviewComments: [], files: [], created: [], updated: [], deleted: [] };
+  return { issueComments: [], reviewComments: [], files: [], created: [], updated: [], deleted: [], replies: [], graphqlCalls: [] };
 }
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -538,14 +551,14 @@ describe('replaceInlineComments', () => {
     assert.equal(state.created[0]?.start_line, undefined);
   });
 
-  it('deletes the comments left by the previous run', async () => {
+  it('replies appears-fixed when no thread is found for a stale comment', async () => {
     const state = emptyState();
     state.reviewComments = [
-      { id: 11, body: '<!-- inline -->old finding', user: { login: 'bot' } },
-      { id: 12, body: '<!-- inline -->another', user: { login: 'bot' } },
+      { id: 11, body: '<!-- inline -->old finding', path: 'src/other.ts', user: { login: 'bot' } },
+      { id: 12, body: '<!-- inline -->another', path: 'src/other.ts', user: { login: 'bot' } },
     ];
 
-    await replaceInlineComments(
+    const result = await replaceInlineComments(
       createOctokit(state),
       1,
       [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
@@ -553,9 +566,11 @@ describe('replaceInlineComments', () => {
       'sha123',
     );
 
-    assert.equal(state.deleted.length, 2);
-    assert.deepEqual(state.deleted.map((call) => call.comment_id), [11, 12]);
+    assert.equal(state.deleted.length, 0);
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11, 12]);
+    assert.equal(result.resolvedCount, 0);
     assert.equal(state.created.length, 1);
+    assert.ok(state.replies.every((call) => String(call.body).includes('<!-- ollama-review-action:appears-fixed -->')));
   });
 
   it('leaves comments from other authors alone', async () => {
@@ -589,7 +604,8 @@ describe('replaceInlineComments', () => {
       new Set(['src/changed.ts']),
     );
 
-    assert.deepEqual(state.deleted.map((call) => call.comment_id), [12]);
+    assert.deepEqual(state.deleted, []);
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [12]);
     assert.equal(state.created.length, 1);
   });
 
@@ -617,6 +633,679 @@ describe('replaceInlineComments', () => {
     );
     assert.equal(result.carriedFindings[1]?.title, 'old finding');
     assert.equal(result.carriedFindings[1]?.body, 'text');
+  });
+
+  it('keeps a matched previous finding without posting a duplicate', async () => {
+    const state = emptyState();
+    const body =
+      '**🟡 `major` - Same finding**\n\nStill applies.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+
+    const result = await replaceInlineComments(
+      createOctokit(state),
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.posted, 0);
+    assert.equal(result.resolvedCount, 0);
+    assert.equal(state.created.length, 0);
+    assert.equal(state.replies.length, 0);
+  });
+
+  it('keeps a matched finding at a nearby line with a similar title', async () => {
+    const state = emptyState();
+    const previousBody =
+      '**🟡 `major` - Same finding**\n\nOld body.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const nextBody =
+      '**🟡 `major` - Same finding**\n\nNew body.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body: previousBody, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+
+    const result = await replaceInlineComments(
+      createOctokit(state),
+      1,
+      [{ path: 'src/app.ts', line: 5, side: 'RIGHT', body: nextBody }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.posted, 0);
+    assert.equal(state.replies.length, 0);
+  });
+
+  it('marks a same-file finding outside the line window as fixed', async () => {
+    const state = emptyState();
+    const previousBody =
+      '**🟡 `major` - Same finding**\n\nOld body.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const nextBody =
+      '**🟡 `major` - Same finding**\n\nNew body.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body: previousBody, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+
+    const result = await replaceInlineComments(
+      createOctokit(state),
+      1,
+      [{ path: 'src/app.ts', line: 40, side: 'RIGHT', body: nextBody }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11]);
+    assert.equal(result.posted, 1);
+  });
+
+  it('marks a same-line finding with a dissimilar title as fixed', async () => {
+    const state = emptyState();
+    const previousBody =
+      '**🟡 `major` - Old title**\n\nBody.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const nextBody =
+      '**🟡 `major` - Completely different title**\n\nBody.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body: previousBody, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+
+    const result = await replaceInlineComments(
+      createOctokit(state),
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: nextBody }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11]);
+    assert.equal(result.posted, 1);
+  });
+
+  it('marks a severity change as unmatched so the old thread is fixed', async () => {
+    const state = emptyState();
+    const previousBody =
+      '**🟡 `major` - Same finding**\n\nBody.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    const nextBody =
+      '**🔴 `critical` - Same finding**\n\nBody.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=critical -->';
+    state.reviewComments = [
+      { id: 11, body: previousBody, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+
+    const result = await replaceInlineComments(
+      createOctokit(state),
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: nextBody }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11]);
+    assert.equal(result.posted, 1);
+  });
+
+  it('falls back to a reply when the thread lookup itself fails', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => {
+        throw new Error('lookup failed');
+      },
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11]);
+    assert.equal(result.posted, 1);
+    assert.equal(state.created.length, 1);
+  });
+
+  it('paginates review threads to find a stale comment on a later page', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const afters: Array<string | null | undefined> = [];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async (query: string, variables?: Record<string, unknown>) => {
+        if (query.includes('resolveReviewThread')) {
+          return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
+        }
+        afters.push(variables?.after as string | null | undefined);
+        if (variables?.after === 'c1') {
+          return {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [{ id: 'thread-11', isResolved: false, comments: { nodes: [{ databaseId: 11 }] } }],
+                  pageInfo: { hasNextPage: false },
+                },
+              },
+            },
+          };
+        }
+        return {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: [{ id: 'thread-99', isResolved: false, comments: { nodes: [{ databaseId: 99 }] } }],
+                pageInfo: { hasNextPage: true, endCursor: 'c1' },
+              },
+            },
+          },
+        };
+      },
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(afters, [null, 'c1']);
+    assert.equal(result.resolvedCount, 1);
+  });
+
+  it('resolves the review thread when the previous finding no longer reproduces', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const resolved: string[] = [];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async (query: string, variables?: Record<string, unknown>) => {
+        if (query.includes('resolveReviewThread')) {
+          resolved.push(String(variables?.threadId));
+          return { resolveReviewThread: { thread: { id: variables?.threadId, isResolved: true } } };
+        }
+        return {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: [{ id: 'thread-11', comments: { nodes: [{ databaseId: 11 }] } }],
+              },
+            },
+          },
+        };
+      },
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.deepEqual(resolved, ['thread-11']);
+    assert.equal(result.resolvedCount, 1);
+    assert.equal(state.replies.length, 1);
+    assert.ok(String(state.replies[0]?.body).includes('<!-- ollama-review-action:appears-fixed -->'));
+    assert.equal(state.created.length, 1);
+  });
+
+  it('falls back to a reply when resolving the thread fails', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async (query: string) => {
+        if (query.includes('resolveReviewThread')) {
+          throw new Error('not permitted');
+        }
+        return {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: [{ id: 'thread-11', comments: { nodes: [{ databaseId: 11 }] } }],
+              },
+            },
+          },
+        };
+      },
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.resolvedCount, 0);
+    assert.deepEqual(state.replies.map((call) => call.comment_id), [11]);
+    assert.ok(String(state.replies[0]?.body).includes('<!-- ollama-review-action:appears-fixed -->'));
+  });
+
+  it('skips a comment whose thread is already resolved', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: 'thread-11',
+                  isResolved: true,
+                  comments: { nodes: [{ databaseId: 11 }] },
+                },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.resolvedCount, 0);
+    assert.equal(state.replies.length, 0);
+    assert.equal(state.created.length, 1);
+  });
+
+  it('does not re-reply to a thread already marked as fixed', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: 'thread-11',
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      { databaseId: 11, body: 'old' },
+                      {
+                        databaseId: 12,
+                        body: 'This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n<!-- ollama-review-action:appears-fixed -->',
+                        author: { login: 'bot' },
+                      },
+                    ],
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.resolvedCount, 0);
+    assert.equal(state.replies.length, 0);
+  });
+
+  it('counts nothing when both resolution and reply fail', async () => {
+    const state = emptyState();
+    state.reviewComments = [
+      { id: 11, body: '<!-- ollama-review-action:inline -->old finding', path: 'src/other.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async (query: string) => {
+        if (query.includes('resolveReviewThread')) {
+          throw new Error('not permitted');
+        }
+        return {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: [{ id: 'thread-11', isResolved: false, comments: { nodes: [{ databaseId: 11 }] } }],
+                pageInfo: { hasNextPage: false },
+              },
+            },
+          },
+        };
+      },
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async () => {
+            throw new Error('reply failed');
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body: 'new' }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.resolvedCount, 0);
+    assert.equal(state.created.length, 1);
+  });
+
+  it('reuses a later candidate when an earlier match sits in a replied thread', async () => {
+    const state = emptyState();
+    const body =
+      '**🟡 `major` - Same finding**\n\nStill applies.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+      { id: 200, body, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: 'thread-11',
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      { databaseId: 11, body, author: { login: 'bot' } },
+                      { databaseId: 12, body: 'This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n<!-- ollama-review-action:appears-fixed -->', author: { login: 'bot' } },
+                    ],
+                  },
+                },
+                { id: 'thread-200', isResolved: false, comments: { nodes: [{ databaseId: 200, body, author: { login: 'bot' } }] } },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 300 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 400 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.posted, 0);
+    assert.equal(state.created.length, 0);
+    assert.equal(state.replies.length, 0);
+  });
+
+  it('posts a fresh comment when a matched finding sits in a replied thread', async () => {
+    const state = emptyState();
+    const body =
+      '**🟡 `major` - Same finding**\n\nStill applies.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: 'thread-11',
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      { databaseId: 11, body, author: { login: 'bot' } },
+                      { databaseId: 12, body: 'This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n<!-- ollama-review-action:appears-fixed -->', author: { login: 'bot' } },
+                    ],
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.posted, 1);
+    assert.equal(state.created.length, 1);
+    assert.deepEqual(state.deleted, []);
+    assert.equal(state.replies.length, 0);
+  });
+
+  it('posts a fresh comment when a matched finding sits in a resolved thread', async () => {
+    const state = emptyState();
+    const body =
+      '**🟡 `major` - Same finding**\n\nStill applies.\n\n' +
+      '<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n' +
+      '<!-- ollama-review-action:inline severity=major -->';
+    state.reviewComments = [
+      { id: 11, body, path: 'src/app.ts', line: 2, user: { login: 'bot' } },
+    ];
+    const octokit = {
+      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                { id: 'thread-11', isResolved: true, comments: { nodes: [{ databaseId: 11 }] } },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          listReviewComments: async () => ({ data: state.reviewComments }),
+          createReviewComment: async (params: Record<string, unknown>) => {
+            state.created.push(params);
+            return { data: { id: 200 } };
+          },
+          createReplyForReviewComment: async (params: Record<string, unknown>) => {
+            state.replies.push(params);
+            return { data: { id: 300 } };
+          },
+        },
+        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
+      },
+    };
+
+    const result = await replaceInlineComments(
+      octokit as unknown as ReturnType<typeof github.getOctokit>,
+      1,
+      [{ path: 'src/app.ts', line: 2, side: 'RIGHT', body }],
+      '<!-- ollama-review-action:inline',
+      'sha123',
+    );
+
+    assert.equal(result.posted, 1);
+    assert.equal(state.created.length, 1);
+    assert.equal(state.replies.length, 0);
   });
 });
 

@@ -342,6 +342,58 @@ export interface ReplaceInlineCommentsResult {
   posted: number;
   /** Findings reconstructed from kept comments whose path is outside `onlyPaths`. */
   carriedFindings: Finding[];
+  /** Number of previous findings whose review threads were resolved via GraphQL this run. */
+  resolvedCount: number;
+}
+
+/** Line distance within which a previous finding is considered the same location. */
+const MATCH_LINE_TOLERANCE = 5;
+
+/** Hidden marker appended to the fallback "appears fixed" reply. */
+const FIXED_REPLY_MARKER = '<!-- ollama-review-action:appears-fixed -->';
+
+function normalizedTitle(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function titlesSimilar(left: string, right: string): boolean {
+  const a = normalizedTitle(left);
+  const b = normalizedTitle(right);
+  if (!a || !b) {
+    return false;
+  }
+  if (a === b) {
+    return true;
+  }
+  const longer = a.length >= b.length ? a : b;
+  const shorter = a.length >= b.length ? b : a;
+  return shorter.length >= 8 && longer.includes(shorter);
+}
+
+function nearby(previous: Finding, next: Finding): boolean {
+  const previousStart = previous.line;
+  const previousEnd = previous.end_line ?? previous.line;
+  const nextStart = next.line;
+  const nextEnd = next.end_line ?? next.line;
+  return previousEnd >= nextStart - MATCH_LINE_TOLERANCE && nextEnd >= previousStart - MATCH_LINE_TOLERANCE;
+}
+
+function findingsMatch(previous: Finding, next: Finding): boolean {
+  return (
+    previous.path === next.path &&
+    previous.severity === next.severity &&
+    nearby(previous, next) &&
+    titlesSimilar(previous.title, next.title)
+  );
+}
+
+function findingFromNewComment(comment: ReviewComment): Finding | undefined {
+  const line = comment.start_line ?? comment.line;
+  const endLine =
+    comment.start_line !== undefined && comment.line !== comment.start_line
+      ? comment.line
+      : undefined;
+  return parseInlineFinding(comment.body, comment.path, line, endLine);
 }
 
 function carriedFindingFromComment(comment: {
@@ -368,6 +420,177 @@ function carriedFindingFromComment(comment: {
   );
 }
 
+interface GraphQlClient {
+  graphql?: (query: string, variables?: Record<string, unknown>) => Promise<unknown>;
+}
+
+const RESOLVE_THREAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 50, after: $after) {
+        nodes {
+          id
+          isResolved
+          comments(first: 50) {
+            nodes {
+              databaseId
+              body
+              author { login }
+            }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+
+const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}`;
+
+interface ThreadInfo {
+  id: string;
+  isResolved: boolean;
+  replied: boolean;
+}
+
+async function threadIdsForComments(
+  octokit: ReturnType<typeof getOctokit>,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  login?: string,
+): Promise<Map<number, ThreadInfo>> {
+  const client = octokit as unknown as GraphQlClient;
+  if (typeof client.graphql !== 'function') {
+    return new Map();
+  }
+  const map = new Map<number, ThreadInfo>();
+  try {
+    let after: string | null = null;
+    for (let page = 0; page < 10; page += 1) {
+      const result = (await client.graphql(RESOLVE_THREAD_QUERY, {
+        owner,
+        repo,
+        number: pullNumber,
+        after,
+      })) as {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              nodes?: Array<{
+                id: string;
+                isResolved: boolean;
+                comments?: {
+                  nodes?: Array<{
+                    databaseId: number;
+                    body?: string | null;
+                    author?: { login?: string | null } | null;
+                  }>;
+                };
+              }>;
+              pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
+            };
+          };
+        };
+      };
+      const threads = result?.repository?.pullRequest?.reviewThreads;
+      for (const thread of threads?.nodes ?? []) {
+        const replied = (thread.comments?.nodes ?? []).some(
+          (comment, index) =>
+            index > 0 &&
+            comment.body?.includes(FIXED_REPLY_MARKER) &&
+            (login === undefined || comment.author?.login === login),
+        );
+        for (const comment of thread.comments?.nodes ?? []) {
+          map.set(comment.databaseId, {
+            id: thread.id,
+            isResolved: thread.isResolved,
+            replied,
+          });
+        }
+      }
+      const pageInfo = threads?.pageInfo;
+      if (!pageInfo?.hasNextPage || !pageInfo.endCursor) {
+        break;
+      }
+      if (page === 9) {
+        warning('Review thread pagination cap (10 pages) reached; some threads were not mapped for resolution.');
+      }
+      after = pageInfo.endCursor;
+    }
+  } catch (error) {
+    warning(`Could not load review threads for resolution: ${(error as Error).message}`);
+  }
+  return map;
+}
+
+async function handleStaleComment(
+  octokit: ReturnType<typeof getOctokit>,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  comment: { id: number },
+  threadId?: string,
+): Promise<'resolved' | 'replied' | 'failed'> {
+  const client = octokit as unknown as GraphQlClient;
+  try {
+    await octokit.rest.pulls.createReplyForReviewComment({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      comment_id: comment.id,
+      body: `This finding was not re-reported by the latest review — it appears to have been fixed or superseded.\n\n${FIXED_REPLY_MARKER}`,
+    });
+  } catch (error) {
+    warning(`Could not mark review comment ${comment.id} as fixed: ${(error as Error).message}`);
+    return 'failed';
+  }
+
+  if (threadId && typeof client.graphql === 'function') {
+    try {
+      await client.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+      return 'resolved';
+    } catch (error) {
+      warning(`Could not resolve review thread for comment ${comment.id}: ${(error as Error).message}`);
+    }
+  }
+  return 'replied';
+}
+
+function repliedIdsFor(
+  comments: Array<{
+    id: number;
+    in_reply_to_id?: number | null;
+    body?: string | null;
+    user?: { login?: string } | null;
+  }>,
+  login?: string,
+): Set<number> {
+  return new Set(
+    comments
+      .filter(
+        (comment) =>
+          comment.in_reply_to_id !== undefined &&
+          comment.in_reply_to_id !== null &&
+          comment.body?.includes(FIXED_REPLY_MARKER) &&
+          (login === undefined || comment.user?.login === login),
+      )
+      .map((comment) => comment.in_reply_to_id as number),
+  );
+}
+
+function isHandled(
+  commentId: number,
+  repliedIds: Set<number>,
+  threadIds: Map<number, ThreadInfo>,
+): boolean {
+  return repliedIds.has(commentId) || threadIds.get(commentId)?.replied === true;
+}
+
 export async function replaceInlineComments(
   octokit: ReturnType<typeof getOctokit>,
   pullNumber: number,
@@ -375,58 +598,125 @@ export async function replaceInlineComments(
   marker: string,
   headSha: string,
   onlyPaths?: ReadonlySet<string>,
+  diffPaths?: ReadonlySet<string>,
 ): Promise<ReplaceInlineCommentsResult> {
   const { owner, repo } = ownerRepo();
   const login = await authenticatedLogin(octokit);
   let carriedFindings: Finding[] = [];
+  let previous: Array<{
+    id: number;
+    path?: string;
+    body?: string | null;
+    line?: number | null;
+    original_line?: number | null;
+    start_line?: number | null;
+    original_start_line?: number | null;
+    in_reply_to_id?: number | null;
+    user?: { login?: string } | null;
+  }> = [];
 
   try {
-    const previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
+    previous = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
       owner,
       repo,
       pull_number: pullNumber,
       per_page: 100,
     });
-
-    const mine = previous.filter(
-      (comment) =>
-        comment.body?.includes(marker) && (login === undefined || comment.user?.login === login),
-    );
-
-    const stale = onlyPaths
-      ? mine.filter((comment) => (comment.path ? onlyPaths.has(comment.path) : true))
-      : mine;
-    const staleIds = new Set(stale.map((comment) => comment.id));
-    const kept = mine.filter((comment) => !staleIds.has(comment.id));
-    carriedFindings = kept
-      .map(carriedFindingFromComment)
-      .filter((finding): finding is Finding => finding !== undefined);
-
-    for (const comment of stale) {
-      try {
-        await octokit.rest.pulls.deleteReviewComment({
-          owner,
-          repo,
-          comment_id: comment.id,
-        });
-      } catch (error) {
-        warning(
-          `Could not remove the previous inline comment ${comment.id}: ${(error as Error).message}`,
-        );
-      }
-    }
-
-    if (stale.length > 0) {
-      info(`Removed ${stale.length} inline comment(s) from the previous run.`);
-    }
-    if (kept.length > 0) {
-      info(`Kept ${kept.length} inline comment(s) on files not re-reviewed in this run.`);
-    }
   } catch (error) {
     warning(`Could not list previous inline comments: ${(error as Error).message}`);
   }
 
-  for (const comment of comments) {
+  const mine = previous.filter(
+    (comment) =>
+      comment.body?.includes(marker) && (login === undefined || comment.user?.login === login),
+  );
+
+  const stale =
+    onlyPaths === undefined && diffPaths === undefined
+      ? mine
+      : mine.filter(
+          (comment) =>
+            !comment.path ||
+            onlyPaths?.has(comment.path) ||
+            (diffPaths !== undefined && !diffPaths.has(comment.path)),
+        );
+  const staleIds = new Set(stale.map((comment) => comment.id));
+  const kept = mine.filter((comment) => !staleIds.has(comment.id));
+
+  const repliedIds = repliedIdsFor(previous, login);
+  const threadIds = mine.length > 0
+    ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
+    : new Map<number, ThreadInfo>();
+  carriedFindings = kept
+    .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
+    .map(carriedFindingFromComment)
+    .filter((finding): finding is Finding => finding !== undefined);
+
+  const reused = new Set<number>();
+  const resolvedThisRun = new Set<string>();
+  const reusedThreads = new Set<string>();
+  let resolvedCount = 0;
+  const newFindings = comments.map((comment) => findingFromNewComment(comment));
+
+  for (const previousComment of stale) {
+    const thread = threadIds.get(previousComment.id);
+    const previousFinding = carriedFindingFromComment(previousComment);
+    let matchedIndex = -1;
+    if (previousFinding) {
+      matchedIndex = newFindings.findIndex(
+        (nextFinding, index) =>
+          nextFinding !== undefined &&
+          !reused.has(index) &&
+          findingsMatch(previousFinding, nextFinding),
+      );
+    }
+    if (matchedIndex >= 0) {
+      // Reuse the existing comment only while its thread is still open; a
+      // resolved or replied thread gets a fresh comment so the regression is
+      // visible again without disturbing a human's resolution.
+      if (!thread?.isResolved && !thread?.replied && !repliedIds.has(previousComment.id)) {
+        reused.add(matchedIndex);
+        if (thread) {
+          reusedThreads.add(thread.id);
+        }
+      }
+      continue;
+    }
+    if (
+      thread?.isResolved ||
+      thread?.replied ||
+      repliedIds.has(previousComment.id) ||
+      (thread && (resolvedThisRun.has(thread.id) || reusedThreads.has(thread.id)))
+    ) {
+      // Already handled on a previous run (or by a sibling comment sharing
+      // this thread); leave it alone.
+      continue;
+    }
+    const status = await handleStaleComment(
+      octokit,
+      owner,
+      repo,
+      pullNumber,
+      previousComment,
+      thread?.id,
+    );
+    if (status === 'resolved') {
+      if (thread) {
+        resolvedThisRun.add(thread.id);
+      }
+      resolvedCount += 1;
+    }
+  }
+
+  let posted = 0;
+  for (let index = 0; index < comments.length; index += 1) {
+    if (reused.has(index)) {
+      continue;
+    }
+    const comment = comments[index];
+    if (!comment) {
+      continue;
+    }
     const payload: Parameters<typeof octokit.rest.pulls.createReviewComment>[0] = {
       owner,
       repo,
@@ -437,17 +727,18 @@ export async function replaceInlineComments(
       side: comment.side,
       body: comment.body,
     };
-
     if (comment.start_line !== undefined) {
       payload.start_line = comment.start_line;
       payload.start_side = comment.start_side ?? 'RIGHT';
     }
-
     await octokit.rest.pulls.createReviewComment(payload);
+    posted += 1;
   }
 
-  info(`Posted ${comments.length} inline comment(s).`);
-  return { posted: comments.length, carriedFindings };
+  info(
+    `Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`,
+  );
+  return { posted, carriedFindings, resolvedCount };
 }
 
 /**
@@ -472,12 +763,18 @@ export async function fetchCarriedInlineFindings(
       per_page: 100,
     });
 
-    return comments
-      .filter(
-        (comment) =>
-          comment.body?.includes(marker) &&
-          (login === undefined || comment.user?.login === login),
-      )
+    const mine = comments.filter(
+      (comment) =>
+        comment.body?.includes(marker) && (login === undefined || comment.user?.login === login),
+    );
+
+    const repliedIds = repliedIdsFor(comments, login);
+    const threadIds = mine.length > 0
+      ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
+      : new Map<number, ThreadInfo>();
+
+    return mine
+      .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
       .map(carriedFindingFromComment)
       .filter((finding): finding is Finding => finding !== undefined);
   } catch (error) {
