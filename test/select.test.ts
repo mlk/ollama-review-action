@@ -77,6 +77,19 @@ describe('selectFiles', () => {
     ]);
   });
 
+  it('breaks size ties by path when over the cap', () => {
+    const files = [
+      diff('b.ts', { additions: 5, deletions: 5 }),
+      diff('c.ts', { additions: 10, deletions: 0 }),
+      diff('a.ts', { additions: 0, deletions: 10 }),
+    ];
+
+    const result = selectFilesWithReasons(files, [], 2);
+
+    assert.deepEqual(result.selected.map((file) => file.path), ['a.ts', 'b.ts']);
+    assert.deepEqual(result.skipped, [{ path: 'c.ts', reason: 'over max_files' }]);
+  });
+
   it('reports each skipped file with its reason', () => {
     const files = [
       diff('src/gone.ts', { status: 'removed' }),
