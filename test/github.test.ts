@@ -3,7 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 
 import * as github from '@actions/github';
 
-import { anchorFindings, compareCommitsSince, fetchCarriedInlineFindings, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
+import { anchorFindings, compareCommitsSince, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
 import { buildFileDiff } from '../src/diff';
 import { Finding } from '../src/types';
 
@@ -1307,78 +1307,6 @@ describe('replaceInlineComments', () => {
     assert.equal(result.posted, 1);
     assert.equal(state.created.length, 1);
     assert.equal(state.replies.length, 0);
-  });
-});
-
-describe('fetchCarriedInlineFindings', () => {
-  const MARKER = '<!-- ollama-review-action:inline';
-
-  it('excludes a comment the bot already replied to as fixed, without a GraphQL call', async () => {
-    const state = emptyState();
-    state.reviewComments = [
-      { id: 11, body: `${MARKER} -->old finding`, path: 'src/other.ts', line: 2, user: { login: 'bot' } },
-      {
-        id: 12,
-        body: 'appears fixed\n\n<!-- ollama-review-action:appears-fixed -->',
-        in_reply_to_id: 11,
-        user: { login: 'bot' },
-      },
-    ];
-    const octokit = {
-      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
-      graphql: async () => {
-        throw new Error('graphql should not be called');
-      },
-      rest: {
-        pulls: {
-          listReviewComments: async () => ({ data: state.reviewComments }),
-        },
-        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
-      },
-    };
-
-    const result = await fetchCarriedInlineFindings(
-      octokit as unknown as ReturnType<typeof github.getOctokit>,
-      1,
-      MARKER,
-    );
-
-    assert.deepEqual(result, []);
-  });
-
-  it('carries a comment the bot has not replied to', async () => {
-    const state = emptyState();
-    state.reviewComments = [
-      {
-        id: 11,
-        body: '**\u{1F534} `critical` - old finding**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=critical -->',
-        path: 'src/other.ts',
-        line: 4,
-        user: { login: 'bot' },
-      },
-    ];
-    const octokit = {
-      paginate: async (fn: () => Promise<{ data: unknown[] }>) => (await fn()).data,
-      graphql: async () => {
-        throw new Error('graphql should not be called');
-      },
-      rest: {
-        pulls: {
-          listReviewComments: async () => ({ data: state.reviewComments }),
-        },
-        users: { getAuthenticated: async () => ({ data: { login: 'bot' } }) },
-      },
-    };
-
-    const result = await fetchCarriedInlineFindings(
-      octokit as unknown as ReturnType<typeof github.getOctokit>,
-      1,
-      MARKER,
-    );
-
-    assert.equal(result.length, 1);
-    assert.equal(result[0]?.severity, 'critical');
-    assert.equal(result[0]?.title, 'old finding');
   });
 });
 

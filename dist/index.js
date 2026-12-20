@@ -37397,8 +37397,11 @@ async function fetchCarriedInlineFindings(octokit, pullNumber, marker) {
         });
         const mine = comments.filter((comment) => comment.body?.includes(marker) && (login === undefined || comment.user?.login === login));
         const repliedIds = repliedIdsFor(comments, login);
+        const threadIds = mine.length > 0
+            ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
+            : new Map();
         return mine
-            .filter((comment) => !repliedIds.has(comment.id))
+            .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
             .map(carriedFindingFromComment)
             .filter((finding) => finding !== undefined);
     }

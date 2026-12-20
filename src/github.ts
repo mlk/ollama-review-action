@@ -777,9 +777,12 @@ export async function fetchCarriedInlineFindings(
     );
 
     const repliedIds = repliedIdsFor(comments, login);
+    const threadIds = mine.length > 0
+      ? await threadIdsForComments(octokit, owner, repo, pullNumber, login)
+      : new Map<number, ThreadInfo>();
 
     return mine
-      .filter((comment) => !repliedIds.has(comment.id))
+      .filter((comment) => !isHandled(comment.id, repliedIds, threadIds))
       .map(carriedFindingFromComment)
       .filter((finding): finding is Finding => finding !== undefined);
   } catch (error) {
