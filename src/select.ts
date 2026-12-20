@@ -19,6 +19,7 @@ export function selectFilesWithReasons(
   excludePaths: string[],
   maxFiles: number,
   log: (message: string) => void = info,
+  warn: (message: string) => void = warning,
 ): SelectionResult {
   const selected: FileDiff[] = [];
   const skipped: SkippedFile[] = [];
@@ -61,7 +62,7 @@ export function selectFilesWithReasons(
       return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
     });
 
-    warning(
+    warn(
       `Reviewing the ${maxFiles} largest of ${selected.length} changed files (input "max_files").`,
     );
     for (const diff of selected.slice(maxFiles)) {

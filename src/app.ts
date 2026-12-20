@@ -347,7 +347,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     return;
   }
 
-  const selection = selectFilesWithReasons(files, config.excludePaths, config.maxFiles, deps.info);
+  const selection = selectFilesWithReasons(files, config.excludePaths, config.maxFiles, deps.info, deps.warning);
   const selected = selection.selected;
   const skippedFiles: SkippedFile[] = [...selection.skipped];
   if (selected.length === 0) {

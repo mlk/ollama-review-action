@@ -67,13 +67,17 @@ describe('selectFiles', () => {
       diff('large-del.ts', { additions: 0, deletions: 90 }),
       diff('mid.ts', { additions: 30, deletions: 20 }),
     ];
+    const warnings: string[] = [];
 
-    const result = selectFilesWithReasons(files, [], 2);
+    const result = selectFilesWithReasons(files, [], 2, () => {}, (message) => warnings.push(message));
 
     assert.deepEqual(result.selected.map((file) => file.path), ['large-del.ts', 'large-add.ts']);
     assert.deepEqual(result.skipped, [
       { path: 'mid.ts', reason: 'over max_files' },
       { path: 'tiny.ts', reason: 'over max_files' },
+    ]);
+    assert.deepEqual(warnings, [
+      'Reviewing the 2 largest of 4 changed files (input "max_files").',
     ]);
   });
 

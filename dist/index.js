@@ -36183,7 +36183,7 @@ async function run(deps = exports.defaultDeps) {
         await applyCarriedGate();
         return;
     }
-    const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles, deps.info);
+    const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles, deps.info, deps.warning);
     const selected = selection.selected;
     const skippedFiles = [...selection.skipped];
     if (selected.length === 0) {
@@ -38598,7 +38598,7 @@ const diff_1 = __nccwpck_require__(9952);
  * diffs, and there is nothing to review in those files). Also returns the
  * skipped files and reasons so the review summary can show its blind spots.
  */
-function selectFilesWithReasons(diffs, excludePaths, maxFiles, log = core_1.info) {
+function selectFilesWithReasons(diffs, excludePaths, maxFiles, log = core_1.info, warn = core_1.warning) {
     const selected = [];
     const skipped = [];
     for (const diff of diffs) {
@@ -38636,7 +38636,7 @@ function selectFilesWithReasons(diffs, excludePaths, maxFiles, log = core_1.info
             }
             return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
         });
-        (0, core_1.warning)(`Reviewing the ${maxFiles} largest of ${selected.length} changed files (input "max_files").`);
+        warn(`Reviewing the ${maxFiles} largest of ${selected.length} changed files (input "max_files").`);
         for (const diff of selected.slice(maxFiles)) {
             log(`Skipping ${diff.path}: over max_files (input "max_files").`);
             skipped.push({ path: diff.path, reason: 'over max_files' });
