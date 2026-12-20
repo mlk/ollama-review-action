@@ -138,4 +138,12 @@ describe('selectFiles', () => {
 
     assert.deepEqual(selected.map((file) => file.path), ['small.ts', 'big.ts', 'mid.ts']);
   });
+
+  it('preserves input order at exactly the cap', () => {
+    const files = [diff('small.ts', { additions: 1 }), diff('big.ts', { additions: 100 })];
+
+    const selected = selectFiles(files, [], 2);
+
+    assert.deepEqual(selected.map((file) => file.path), ['small.ts', 'big.ts']);
+  });
 });
