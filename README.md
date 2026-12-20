@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+      - uses: mlk/ollama-review-action@c009a6bb12b6ddec409d41b561b780a5d080c458 # v1
         with:
           model: glm-5.3
         env:
@@ -144,20 +144,16 @@ Anything else fails the action at startup with a clear error, before any network
 | `comment_id` | ID of the pull request comment holding the review summary. |
 | `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Unreadable state fails closed when `fail_on` is set; draft skips re-evaluate the gate against carried findings. |
 | `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from not-processed-this-run comments; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (anchored comments, newly posted or kept); no-ops too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Threads the action marked 'appears fixed' are excluded from carried findings. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or body truncation. Unset until pins PR. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from not-processed-this-run comments; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (anchored comments, newly posted or kept); no-ops too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Threads the action marked 'appears fixed' are excluded from carried findings. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or body truncation. |
 
 
 ### Using `findings_json` downstream
 
-<!-- pins PR: remove the warning step, drop the || '[]' fallback below, remove this caveat and the Outputs-table note once the pin sets findings_json -->
-
-Pinned release: `findings_json` unset; `|| '[]'` keeps it valid until pins PR.
-
-Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the two steps below, keeping the workflow's `if`, `concurrency`, `timeout-minutes` guards:
+Give the [Setup](#setup) review step `id: review` and `incremental: false`, then add the step below, keeping the workflow's `if`, `concurrency`, `timeout-minutes` guards:
 
 ```yaml
       - id: review
-        uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+        uses: mlk/ollama-review-action@c009a6bb12b6ddec409d41b561b780a5d080c458 # v1
         with:
           model: glm-5.3
           # The gate must see every finding, not just the latest delta - see `incremental` under Inputs.
@@ -165,12 +161,9 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
         env:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 
-      - if: steps.review.outputs.findings_json == ''
-        run: echo "::warning::findings_json unset; gate inert"
-
       - name: Block critical findings in payments
         env:
-          FINDINGS_JSON: ${{ steps.review.outputs.findings_json || '[]' }}
+          FINDINGS_JSON: ${{ steps.review.outputs.findings_json }}
         run: |
           node -e '
             const findings = JSON.parse(process.env.FINDINGS_JSON);
@@ -196,7 +189,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
 ## Blocking a pull request
 
 ```yaml
-- uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+- uses: mlk/ollama-review-action@c009a6bb12b6ddec409d41b561b780a5d080c458 # v1
   with:
     model: glm-5.3
     fail_on: critical
@@ -222,7 +215,7 @@ Every profile keeps the same honesty rules (no findings you cannot point at in t
 `profile` and `prompt` compose: the profile picks the system prompt, and `prompt` is appended after it as extra instructions. For example, a security review that also cares about backwards compatibility:
 
 ```yaml
-- uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+- uses: mlk/ollama-review-action@c009a6bb12b6ddec409d41b561b780a5d080c458 # v1
   with:
     model: glm-5.3
     profile: security
@@ -240,7 +233,7 @@ The reviewer automatically reads `AGENTS.md` and `README.md` from the base commi
 You can also add one-off instructions with the `prompt` input:
 
 ```yaml
-- uses: mlk/ollama-review-action@0e4bbc9a9efb63811299f0477c03cb7dcfe9a11c # v1
+- uses: mlk/ollama-review-action@c009a6bb12b6ddec409d41b561b780a5d080c458 # v1
   with:
     model: glm-5.3
     prompt: |
