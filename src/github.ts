@@ -344,6 +344,8 @@ export interface ReplaceInlineCommentsResult {
   carriedFindings: Finding[];
   /** Number of previous findings whose review threads were resolved via GraphQL this run. */
   resolvedCount: number;
+  /** Number of previous findings that got an "appears fixed" reply without the thread being resolved. */
+  repliedCount: number;
 }
 
 /** Line distance within which a previous finding is considered the same location. */
@@ -381,6 +383,9 @@ function nearby(previous: Finding, next: Finding): boolean {
 function findingsMatch(previous: Finding, next: Finding): boolean {
   return (
     previous.path === next.path &&
+    // Severity is deliberately part of the match: a re-rated finding is a new
+    // finding (a fresh comment is posted), and the old thread is marked "fixed
+    // or superseded" rather than reusing its now-out-of-date severity.
     previous.severity === next.severity &&
     nearby(previous, next) &&
     titlesSimilar(previous.title, next.title)
@@ -656,6 +661,7 @@ export async function replaceInlineComments(
   const resolvedThisRun = new Set<string>();
   const reusedThreads = new Set<string>();
   let resolvedCount = 0;
+  let repliedCount = 0;
   const newFindings = comments.map((comment) => findingFromNewComment(comment));
 
   for (const previousComment of stale) {
@@ -705,6 +711,8 @@ export async function replaceInlineComments(
         resolvedThisRun.add(thread.id);
       }
       resolvedCount += 1;
+    } else if (status === 'replied') {
+      repliedCount += 1;
     }
   }
 
@@ -736,9 +744,9 @@ export async function replaceInlineComments(
   }
 
   info(
-    `Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`,
+    `Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s), replied to ${repliedCount} without resolving.`,
   );
-  return { posted, carriedFindings, resolvedCount };
+  return { posted, carriedFindings, resolvedCount, repliedCount };
 }
 
 /**

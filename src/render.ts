@@ -554,6 +554,8 @@ export interface SummaryBodyOptions {
   incremental?: { since: string; files: number };
   /** Number of previous findings resolved this run; adds a resolution note. */
   resolvedCount?: number;
+  /** Number of previous findings replied to without resolving; adds a note. */
+  repliedCount?: number;
 }
 
 export function renderSummaryBody(
@@ -596,6 +598,13 @@ export function renderSummaryBody(
   if (options.resolvedCount) {
     lines.push(
       `_Resolved ${options.resolvedCount} previously reported review thread${options.resolvedCount === 1 ? '' : 's'} that this run could not re-confirm._`,
+    );
+    lines.push('');
+  }
+
+  if (options.repliedCount) {
+    lines.push(
+      `_Replied to ${options.repliedCount} previously reported review thread${options.repliedCount === 1 ? '' : 's'} that this run could not re-confirm, without resolving ${options.repliedCount === 1 ? 'it' : 'them'}._`,
     );
     lines.push('');
   }

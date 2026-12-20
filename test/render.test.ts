@@ -513,6 +513,59 @@ describe('renderSummaryBody', () => {
     assert.match(body, /changed since `fed4321`/);
     assert.match(body, /2 files/);
   });
+
+  it('reports resolved and replied-to thread counts', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 2,
+      repliedCount: 3,
+    });
+
+    assert.match(body, /Resolved 2 previously reported review threads/);
+    assert.match(body, /Replied to 3 previously reported review threads/);
+  });
+
+  it('renders the reply-only note on its own when nothing was resolved', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      repliedCount: 2,
+    });
+
+    assert.doesNotMatch(body, /Resolved \d/);
+    assert.match(body, /Replied to 2 previously reported review threads/);
+  });
+
+  it('renders the resolved note on its own when nothing was replied to', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 1,
+    });
+
+    assert.match(body, /Resolved 1 previously reported review thread(?!s)/);
+    assert.doesNotMatch(body, /Replied to \d/);
+  });
+
+  it('omits both notes when the counts are explicitly zero', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 0,
+      repliedCount: 0,
+    });
+
+    assert.doesNotMatch(body, /Resolved \d/);
+    assert.doesNotMatch(body, /Replied to \d/);
+  });
+
+  it('renders the singular replied-to note', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      resolvedCount: 0,
+      repliedCount: 1,
+    });
+
+    assert.doesNotMatch(body, /Resolved \d/);
+    assert.match(body, /Replied to 1 previously reported review thread(?!s)/);
+  });
 });
 
 describe('renderSummaryBody sanitisation', () => {

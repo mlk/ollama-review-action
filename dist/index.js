@@ -36469,10 +36469,12 @@ async function run(deps = exports.defaultDeps) {
     // run's findings, or a carried-over blocker would stop failing the check.
     let carriedFindings = [];
     let resolvedCount = 0;
+    let repliedCount = 0;
     if (config.postReview) {
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPathsForComments, changedFilePaths);
         carriedFindings = result.carriedFindings;
         resolvedCount = result.resolvedCount;
+        repliedCount = result.repliedCount;
     }
     else {
         const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
@@ -36492,6 +36494,7 @@ async function run(deps = exports.defaultDeps) {
             ? { incremental: { since: incrementalSince, files: processedFileCount } }
             : {}),
         ...(resolvedCount > 0 ? { resolvedCount } : {}),
+        ...(repliedCount > 0 ? { repliedCount } : {}),
     });
     if (config.postReview) {
         summaryCommentId = String(await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, body, render_1.MARKER_SUMMARY));
@@ -36817,7 +36820,7 @@ function globToRegExp(pattern) {
             source += '[^/]';
             continue;
         }
-        source += '.+^${}()|[]\\'.includes(char) ? `\\${char}` : char;
+        source += ('.+^${}()|[]\\'.includes(char) ? `\\${char}` : char);
     }
     return new RegExp(`^${source}$`);
 }
@@ -37139,6 +37142,9 @@ function nearby(previous, next) {
 }
 function findingsMatch(previous, next) {
     return (previous.path === next.path &&
+        // Severity is deliberately part of the match: a re-rated finding is a new
+        // finding (a fresh comment is posted), and the old thread is marked "fixed
+        // or superseded" rather than reusing its now-out-of-date severity.
         previous.severity === next.severity &&
         nearby(previous, next) &&
         titlesSimilar(previous.title, next.title));
@@ -37302,6 +37308,7 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
     const resolvedThisRun = new Set();
     const reusedThreads = new Set();
     let resolvedCount = 0;
+    let repliedCount = 0;
     const newFindings = comments.map((comment) => findingFromNewComment(comment));
     for (const previousComment of stale) {
         const thread = threadIds.get(previousComment.id);
@@ -37339,6 +37346,9 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
             }
             resolvedCount += 1;
         }
+        else if (status === 'replied') {
+            repliedCount += 1;
+        }
     }
     let posted = 0;
     for (let index = 0; index < comments.length; index += 1) {
@@ -37366,8 +37376,8 @@ async function replaceInlineComments(octokit, pullNumber, comments, marker, head
         await octokit.rest.pulls.createReviewComment(payload);
         posted += 1;
     }
-    (0, core_1.info)(`Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s).`);
-    return { posted, carriedFindings, resolvedCount };
+    (0, core_1.info)(`Posted ${posted} inline comment(s), reused ${reused.size} still-valid comment(s), kept ${kept.length} earlier comment(s), resolved ${resolvedCount} previous finding(s), replied to ${repliedCount} without resolving.`);
+    return { posted, carriedFindings, resolvedCount, repliedCount };
 }
 /**
  * Findings reconstructed from the inline comments this action left on the pull
@@ -38525,6 +38535,10 @@ function renderSummaryBody(model, summary, findings, unanchored, usage, options 
     }
     if (options.resolvedCount) {
         lines.push(`_Resolved ${options.resolvedCount} previously reported review thread${options.resolvedCount === 1 ? '' : 's'} that this run could not re-confirm._`);
+        lines.push('');
+    }
+    if (options.repliedCount) {
+        lines.push(`_Replied to ${options.repliedCount} previously reported review thread${options.repliedCount === 1 ? '' : 's'} that this run could not re-confirm, without resolving ${options.repliedCount === 1 ? 'it' : 'them'}._`);
         lines.push('');
     }
     if (preparedUnanchored.findings.length > 0) {
