@@ -915,6 +915,7 @@ describe('replaceInlineComments', () => {
 
     assert.deepEqual(resolved, ['thread-11']);
     assert.equal(result.resolvedCount, 1);
+    assert.equal(result.repliedCount, 0);
     assert.equal(state.replies.length, 1);
     assert.ok(String(state.replies[0]?.body).includes('<!-- ollama-review-action:appears-fixed -->'));
     assert.equal(state.created.length, 1);
