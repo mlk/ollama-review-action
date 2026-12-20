@@ -140,7 +140,7 @@ export function globToRegExp(pattern: string): RegExp {
       continue;
     }
 
-    source += '.+^${}()|[]\\'.includes(char) ? `\\${char}` : char;
+    source += ('.+^${}()|[]\\'.includes(char) ? `\\${char}` : char);
   }
 
   return new RegExp(`^${source}$`);
