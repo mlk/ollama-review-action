@@ -107,7 +107,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `profile` | `default` | Named review profile that focuses the system prompt: `default`, `security`, `performance` or `maintainability`. See "Review profiles" below. |
 | `prompt` | - | Extra review instructions appended on top of the profile-selected system prompt. |
 | `max_diff_chars` | `60000` | Maximum characters of diff per request. Larger diffs are split across several requests. |
-| `max_files` | `50` | Maximum number of changed files to review. |
+| `max_files` | `50` | Maximum number of changed files to review (largest changes first). |
 | `exclude_paths` | - | Comma-separated glob patterns to skip, e.g. `**/*.lock,dist/**,docs/**`. |
 | `context_files` | `AGENTS.md,README.md` | Comma-separated repository files to include in the prompt as review context, read at the base commit (so a pull request cannot inject its own guidance). Missing files are skipped; set to `none` to disable. |
 | `context_max_chars` | `12000` | Maximum characters per context file before it is truncated. |

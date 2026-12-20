@@ -54,7 +54,7 @@ inputs:
     required: false
     default: '60000'
   max_files:
-    description: 'Maximum number of changed files to review.'
+    description: 'Maximum number of changed files to review. When more files change, the largest changes (added + deleted lines) are reviewed first and the rest are skipped.'
     required: false
     default: '50'
   exclude_paths:

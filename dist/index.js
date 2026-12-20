@@ -38624,8 +38624,13 @@ function selectFilesWithReasons(diffs, excludePaths, maxFiles, log = core_1.info
         }
         selected.push(diff);
     }
+    // Sort by change size (descending) so the cap keeps the most substantial
+    // files rather than whatever order GitHub returned them in. Path is the
+    // tiebreaker so equal-sized files keep a deterministic order.
+    selected.sort((left, right) => right.additions + right.deletions - (left.additions + left.deletions) ||
+        left.path.localeCompare(right.path));
     if (selected.length > maxFiles) {
-        (0, core_1.warning)(`Reviewing the first ${maxFiles} of ${selected.length} changed files (input "max_files").`);
+        (0, core_1.warning)(`Reviewing the ${maxFiles} largest of ${selected.length} changed files (input "max_files").`);
         for (const diff of selected.slice(maxFiles)) {
             log(`Skipping ${diff.path}: over max_files (input "max_files").`);
             skipped.push({ path: diff.path, reason: 'over max_files' });

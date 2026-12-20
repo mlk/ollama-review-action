@@ -60,6 +60,23 @@ describe('selectFiles', () => {
     assert.equal(selected[0]?.path, 'file-0.ts');
   });
 
+  it('keeps the largest changes when over the cap', () => {
+    const files = [
+      diff('tiny.ts', { additions: 1, deletions: 0 }),
+      diff('large-add.ts', { additions: 80, deletions: 0 }),
+      diff('large-del.ts', { additions: 0, deletions: 90 }),
+      diff('mid.ts', { additions: 30, deletions: 20 }),
+    ];
+
+    const result = selectFilesWithReasons(files, [], 2);
+
+    assert.deepEqual(result.selected.map((file) => file.path), ['large-del.ts', 'large-add.ts']);
+    assert.deepEqual(result.skipped, [
+      { path: 'mid.ts', reason: 'over max_files' },
+      { path: 'tiny.ts', reason: 'over max_files' },
+    ]);
+  });
+
   it('reports each skipped file with its reason', () => {
     const files = [
       diff('src/gone.ts', { status: 'removed' }),
