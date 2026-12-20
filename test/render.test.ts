@@ -524,6 +524,16 @@ describe('renderSummaryBody', () => {
     assert.match(body, /Resolved 2 previously reported review threads/);
     assert.match(body, /Replied to 3 previously reported review threads/);
   });
+
+  it('renders the reply-only note on its own when nothing was resolved', () => {
+    const body = renderSummaryBody('glm-5.3', 's', [], [], undefined, {
+      headSha: 'abc1234def',
+      repliedCount: 2,
+    });
+
+    assert.doesNotMatch(body, /Resolved \d/);
+    assert.match(body, /Replied to 2 previously reported review threads/);
+  });
 });
 
 describe('renderSummaryBody sanitisation', () => {
