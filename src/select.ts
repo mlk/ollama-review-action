@@ -47,16 +47,20 @@ export function selectFilesWithReasons(
     selected.push(diff);
   }
 
-  // Sort by change size (descending) so the cap keeps the most substantial
-  // files rather than whatever order GitHub returned them in. Path is the
-  // tiebreaker so equal-sized files keep a deterministic order.
-  selected.sort(
-    (left, right) =>
-      right.additions + right.deletions - (left.additions + left.deletions) ||
-      left.path.localeCompare(right.path),
-  );
-
   if (selected.length > maxFiles) {
+    // Sort by change size (descending) so the cap keeps the most substantial
+    // files rather than whatever order GitHub returned them in. A codepoint
+    // path comparison is the tiebreaker so equal-sized files keep a
+    // deterministic order regardless of locale.
+    selected.sort((left, right) => {
+      const size =
+        right.additions + right.deletions - (left.additions + left.deletions);
+      if (size !== 0) {
+        return size;
+      }
+      return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
+    });
+
     warning(
       `Reviewing the ${maxFiles} largest of ${selected.length} changed files (input "max_files").`,
     );

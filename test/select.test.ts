@@ -113,4 +113,16 @@ describe('selectFiles', () => {
     const files = Array.from({ length: 3 }, (_, index) => diff(`file-${index}.ts`));
     assert.equal(selectFiles(files, [], 3).length, 3);
   });
+
+  it('preserves input order when under the cap', () => {
+    const files = [
+      diff('small.ts', { additions: 1 }),
+      diff('big.ts', { additions: 100 }),
+      diff('mid.ts', { additions: 50 }),
+    ];
+
+    const selected = selectFiles(files, [], 10);
+
+    assert.deepEqual(selected.map((file) => file.path), ['small.ts', 'big.ts', 'mid.ts']);
+  });
 });
