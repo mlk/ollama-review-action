@@ -36817,7 +36817,7 @@ function globToRegExp(pattern) {
             source += '[^/]';
             continue;
         }
-        source += '.+^${}()|[]\\'.includes(char) ? `\\${char}` : char;
+        source += ('.+^${}()|[]\\'.includes(char) ? `\\${char}` : char);
     }
     return new RegExp(`^${source}$`);
 }
