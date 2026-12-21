@@ -25,6 +25,7 @@ const ENV_KEYS = [
   'INPUT_REVIEW_DRAFTS',
   'INPUT_VERIFY',
   'INPUT_MAX_TOTAL_TOKENS',
+  'INPUT_OUTPUT',
   'OLLAMA_API_KEY',
   'GITHUB_TOKEN',
 ];
@@ -128,6 +129,7 @@ describe('loadConfig', () => {
     assert.equal(config.reviewDrafts, false);
     assert.equal(config.verify, false);
     assert.equal(config.maxTotalTokens, undefined);
+    assert.equal(config.output, 'comments');
     assert.deepEqual(config.excludePaths, []);
     // The default list lives in action.yml; the loader only sees the input value.
     assert.deepEqual(config.contextFiles, []);
@@ -229,6 +231,25 @@ describe('loadConfig', () => {
     baseEnv();
     process.env.INPUT_MAX_TOTAL_TOKENS = '0';
     assert.throws(() => loadConfig(), /Input "max_total_tokens" must be a positive integer/);
+  });
+
+  it('defaults output to comments', () => {
+    baseEnv();
+    assert.equal(loadConfig().output, 'comments');
+  });
+
+  it('accepts each output mode', () => {
+    baseEnv();
+    for (const mode of ['comments', 'check', 'both']) {
+      process.env.INPUT_OUTPUT = mode;
+      assert.equal(loadConfig().output, mode);
+    }
+  });
+
+  it('rejects an unknown output mode', () => {
+    baseEnv();
+    process.env.INPUT_OUTPUT = 'annotations';
+    assert.throws(() => loadConfig(), /Input "output" must be one of comments, check, both/);
   });
 
   it('accepts a fail_on severity', () => {

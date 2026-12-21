@@ -36118,9 +36118,13 @@ function serializeFindingsJson(findings, warn) {
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
     const octokit = deps.getOctokit(config.token);
-    const applyFailGate = (candidates) => {
+    const gateOutcome = (candidates) => {
         const worst = worstCandidate(candidates);
         const failed = worst !== undefined && config.failOn !== 'none' && (0, types_1.meetsThreshold)(worst.severity, config.failOn);
+        return { failed, worst };
+    };
+    const applyFailGate = (candidates) => {
+        const { failed, worst } = gateOutcome(candidates);
         deps.setOutput('failed', failed ? 'true' : 'false');
         if (failed && worst) {
             deps.setFailed(`The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(worst.sources)}.`);
@@ -36470,7 +36474,9 @@ async function run(deps = exports.defaultDeps) {
     let carriedFindings = [];
     let resolvedCount = 0;
     let repliedCount = 0;
-    if (config.postReview) {
+    // Post inline comments only when the output mode asks for them; a check-only
+    // run still reads carried findings from the existing comments for the gate.
+    if (config.postReview && config.output !== 'check') {
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPathsForComments, changedFilePaths);
         carriedFindings = result.carriedFindings;
         resolvedCount = result.resolvedCount;
@@ -36480,6 +36486,13 @@ async function run(deps = exports.defaultDeps) {
         const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
         carriedFindings = fetchedCarriedFindings.filter((finding) => !processedPathsForComments.has(finding.path));
     }
+    const gateCandidates = [
+        ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
+        ...(config.failOnUnanchored
+            ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
+            : []),
+        ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
+    ];
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
         ...(budgetExhausted
             ? {}
@@ -36503,6 +36516,18 @@ async function run(deps = exports.defaultDeps) {
         deps.info('post_review is false - not posting to GitHub.');
         deps.info(body);
     }
+    if (config.output !== 'comments' && config.postReview) {
+        const checkAnnotations = anchored.map((finding) => ({
+            path: finding.path,
+            start_line: finding.line,
+            end_line: finding.end_line ?? finding.line,
+            annotation_level: (0, types_1.annotationLevelFor)(finding.severity),
+            title: (0, render_1.sanitizeModelText)(finding.title),
+            message: (0, render_1.sanitizeModelText)(finding.body) || (0, render_1.sanitizeModelText)(finding.title),
+        }));
+        const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
+        await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'Ollama Review', summary, checkAnnotations, conclusion);
+    }
     try {
         await deps.writeSummary(body);
     }
@@ -36514,13 +36539,7 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('comment_id', summaryCommentId);
     deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
     deps.setOutput('findings_json', serializeFindingsJson([...anchored, ...allUnanchored, ...carriedFindings], (message) => deps.warning(message)));
-    applyFailGate([
-        ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
-        ...(config.failOnUnanchored
-            ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
-            : []),
-        ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
-    ]);
+    applyFailGate(gateCandidates);
 }
 
 
@@ -36662,6 +36681,11 @@ function loadConfig() {
         }
         maxTotalTokens = Math.floor(value);
     }
+    const outputRaw = (0, core_1.getInput)('output').trim().toLowerCase() || 'comments';
+    if (outputRaw !== 'comments' && outputRaw !== 'check' && outputRaw !== 'both') {
+        throw new Error(`Input "output" must be one of comments, check, both, got "${outputRaw}".`);
+    }
+    const output = outputRaw;
     return {
         model,
         apiKey,
@@ -36684,6 +36708,7 @@ function loadConfig() {
         reviewDrafts: getBoolInput('review_drafts', false),
         verify: getBoolInput('verify', false),
         ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+        output,
     };
 }
 
@@ -36896,6 +36921,7 @@ exports.upsertSummaryComment = upsertSummaryComment;
 exports.replaceInlineComments = replaceInlineComments;
 exports.fetchCarriedInlineFindings = fetchCarriedInlineFindings;
 exports.anchorFindings = anchorFindings;
+exports.createCheckRun = createCheckRun;
 const core_1 = __nccwpck_require__(7484);
 const github_1 = __nccwpck_require__(3228);
 const diff_1 = __nccwpck_require__(9952);
@@ -37448,6 +37474,42 @@ function anchorFindings(findings, diffs) {
         unanchored.push(finding);
     }
     return { anchored, unanchored };
+}
+/** GitHub caps check-run annotations at 50 per request; more are appended via update. */
+const MAX_ANNOTATIONS_PER_REQUEST = 50;
+/**
+ * Creates a check run on `headSha` carrying the findings as annotations, with
+ * the given conclusion. Annotations are sent in batches of 50: the first batch
+ * is created with the run, and each later batch is appended with an update.
+ */
+async function createCheckRun(octokit, headSha, title, summary, annotations, conclusion) {
+    const { owner, repo } = ownerRepo();
+    const { data } = await octokit.rest.checks.create({
+        owner,
+        repo,
+        name: 'ollama-review',
+        head_sha: headSha,
+        status: 'completed',
+        conclusion,
+        output: {
+            title,
+            summary,
+            annotations: annotations.slice(0, MAX_ANNOTATIONS_PER_REQUEST),
+        },
+    });
+    for (let index = MAX_ANNOTATIONS_PER_REQUEST; index < annotations.length; index += MAX_ANNOTATIONS_PER_REQUEST) {
+        await octokit.rest.checks.update({
+            owner,
+            repo,
+            check_run_id: data.id,
+            output: {
+                title,
+                summary,
+                annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
+            },
+        });
+    }
+    return data.id;
 }
 
 
@@ -38672,6 +38734,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.SEVERITIES = void 0;
 exports.isSeverity = isSeverity;
 exports.meetsThreshold = meetsThreshold;
+exports.annotationLevelFor = annotationLevelFor;
 exports.SEVERITIES = ['nit', 'minor', 'major', 'critical', 'blocker'];
 function isSeverity(value) {
     return exports.SEVERITIES.includes(value);
@@ -38679,6 +38742,16 @@ function isSeverity(value) {
 /** Returns true when `severity` is at least as serious as `threshold`. */
 function meetsThreshold(severity, threshold) {
     return exports.SEVERITIES.indexOf(severity) >= exports.SEVERITIES.indexOf(threshold);
+}
+/** Maps a finding severity onto the check-run annotation level. */
+function annotationLevelFor(severity) {
+    if (severity === 'blocker' || severity === 'critical') {
+        return 'failure';
+    }
+    if (severity === 'major' || severity === 'minor') {
+        return 'warning';
+    }
+    return 'notice';
 }
 
 

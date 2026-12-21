@@ -55,7 +55,7 @@ The details in that snippet are worth keeping:
 
 | Line | Why |
 | --- | --- |
-| `permissions` | The action only needs to read the repo and write to the pull request. Anything broader is a risk if the action is ever compromised. |
+| `permissions` | The action needs `contents: read`, `pull-requests: write`, and `checks: write` for `output: check`/`both`. Anything broader is a risk if the action is ever compromised. |
 | `if` | Skips pull requests from forks (secrets are withheld there, so the action would fail with no API key) and drafts. The action skips drafts itself via `review_drafts` (default `false`); the condition is kept regardless because it avoids starting a runner on every push to a draft - see `review_drafts` under Inputs. See [Pull requests from forks](#pull-requests-from-forks) to review fork PRs too. |
 | `concurrency` | `synchronize` fires on every push. Without a group, rapid pushes start overlapping runs that post reviews on top of each other. `cancel-in-progress` keeps only the newest one. |
 | `timeout-minutes` | The runner default is 6 hours. A stuck model call should fail in minutes, not hold a runner. |
@@ -119,6 +119,7 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add no new entries, but their earlier inline comments are carried). |
 | `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at; on failure the original findings are posted with a warning. Verify tokens count toward the usage footer. The summary text comes from the first pass and is not re-checked. |
 | `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline so the next run is a full review (raise the budget if it keeps tripping at the same chunk). |
+| `output` | `comments` | Where findings go: `comments` (inline comments), `check` (a check run), or `both`. The conclusion follows `fail_on`; `check`/`both` need `checks: write`. |
 | `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `draft == false` condition is redundant for model spend when this is `false`, but still avoids starting a runner on draft pushes; remove it only with setting this to `true`. The `ready_for_review` trigger behaviour is unchanged. |
 
 ## The Ollama host and TLS

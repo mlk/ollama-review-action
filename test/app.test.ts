@@ -5,6 +5,7 @@ import * as github from '@actions/github';
 
 import { Deps, Octokit, run } from '../src/app';
 import { Config } from '../src/config';
+import { annotationLevelFor } from '../src/types';
 
 process.env.GITHUB_REPOSITORY = 'owner/repo';
 
@@ -25,6 +26,8 @@ interface Recorded {
   compareCalls: string[];
   replies: Array<Record<string, unknown>>;
   graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }>;
+  checkRuns: Array<Record<string, unknown>>;
+  checkRunUpdates: Array<Record<string, unknown>>;
 }
 
 interface Seed {
@@ -59,6 +62,8 @@ function emptyRecorded(): Recorded {
     compareCalls: [],
     replies: [],
     graphqlCalls: [],
+    checkRuns: [],
+    checkRunUpdates: [],
   };
 }
 
@@ -84,6 +89,7 @@ function config(overrides: Partial<Config> = {}): Config {
     incremental: true,
     reviewDrafts: false,
     verify: false,
+    output: 'comments',
     ...overrides,
   };
 }
@@ -163,6 +169,16 @@ function makeOctokit(
       },
       users: {
         getAuthenticated: async () => ({ data: { login: 'bot' } }),
+      },
+      checks: {
+        create: async (params: Record<string, unknown>) => {
+          state.checkRuns.push(params);
+          return { data: { id: 200 } };
+        },
+        update: async (params: Record<string, unknown>) => {
+          state.checkRunUpdates.push(params);
+          return { data: { id: 200 } };
+        },
       },
       repos: {
         getContent,
@@ -302,6 +318,74 @@ describe('run', () => {
     assert.equal(inline[0]?.path, 'src/app.ts');
     assert.equal(inline[0]?.line, 2);
     assert.equal(inline[0]?.commit_id, 'sha123');
+  });
+
+  it('does not create a check run by default', async () => {
+    await run(deps(recorded, {}, oneFile));
+
+    assert.equal(recorded.checkRuns.length, 0);
+  });
+
+  it('creates a check run instead of inline comments with output=check', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    const checkRun = recorded.checkRuns[0];
+    assert.equal(checkRun?.name, 'ollama-review');
+    assert.equal(checkRun?.head_sha, 'sha123');
+    assert.equal(checkRun?.status, 'completed');
+    assert.equal(checkRun?.conclusion, 'success');
+
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 0);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.ok(summary, 'expected a summary comment even with output=check');
+  });
+
+  it('posts both inline comments and a check run with output=both', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'both' }) }, oneFile));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 1);
+  });
+
+  it('derives the check-run conclusion from fail_on', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', failOn: 'major' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+  });
+
+  it('builds annotations with path, lines and a severity-derived level', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
+
+    const output = recorded.checkRuns[0]?.output as { annotations: Array<Record<string, unknown>> };
+    assert.equal(output.annotations.length, 1);
+    const annotation = output.annotations[0];
+    assert.equal(annotation?.path, 'src/app.ts');
+    assert.equal(annotation?.start_line, 2);
+    assert.equal(annotation?.end_line, 2);
+    assert.equal(annotation?.annotation_level, 'warning');
+    assert.equal(annotation?.title, 'Something is wrong');
+    assert.equal(annotation?.message, 'Here is why.');
+  });
+
+  it('does not create a check run with post_review=false', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', postReview: false }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.checkRuns.length, 0);
   });
 
   it('includes the token usage in the summary comment', async () => {
@@ -3531,5 +3615,21 @@ describe('run', () => {
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.outputs.failed, 'true');
     });
+  });
+});
+
+describe('annotationLevelFor', () => {
+  it('maps blocker and critical to failure', () => {
+    assert.equal(annotationLevelFor('blocker'), 'failure');
+    assert.equal(annotationLevelFor('critical'), 'failure');
+  });
+
+  it('maps major and minor to warning', () => {
+    assert.equal(annotationLevelFor('major'), 'warning');
+    assert.equal(annotationLevelFor('minor'), 'warning');
+  });
+
+  it('maps nit to notice', () => {
+    assert.equal(annotationLevelFor('nit'), 'notice');
   });
 });

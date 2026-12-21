@@ -840,3 +840,65 @@ export function anchorFindings(
 
   return { anchored, unanchored };
 }
+
+/** A single finding rendered as a check-run annotation. */
+export interface CheckAnnotation {
+  path: string;
+  start_line: number;
+  end_line: number;
+  annotation_level: 'notice' | 'warning' | 'failure';
+  title: string;
+  message: string;
+}
+
+/** GitHub caps check-run annotations at 50 per request; more are appended via update. */
+const MAX_ANNOTATIONS_PER_REQUEST = 50;
+
+/**
+ * Creates a check run on `headSha` carrying the findings as annotations, with
+ * the given conclusion. Annotations are sent in batches of 50: the first batch
+ * is created with the run, and each later batch is appended with an update.
+ */
+export async function createCheckRun(
+  octokit: ReturnType<typeof getOctokit>,
+  headSha: string,
+  title: string,
+  summary: string,
+  annotations: CheckAnnotation[],
+  conclusion: 'success' | 'failure' | 'neutral',
+): Promise<number> {
+  const { owner, repo } = ownerRepo();
+
+  const { data } = await octokit.rest.checks.create({
+    owner,
+    repo,
+    name: 'ollama-review',
+    head_sha: headSha,
+    status: 'completed',
+    conclusion,
+    output: {
+      title,
+      summary,
+      annotations: annotations.slice(0, MAX_ANNOTATIONS_PER_REQUEST),
+    },
+  });
+
+  for (
+    let index = MAX_ANNOTATIONS_PER_REQUEST;
+    index < annotations.length;
+    index += MAX_ANNOTATIONS_PER_REQUEST
+  ) {
+    await octokit.rest.checks.update({
+      owner,
+      repo,
+      check_run_id: data.id,
+      output: {
+        title,
+        summary,
+        annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
+      },
+    });
+  }
+
+  return data.id;
+}

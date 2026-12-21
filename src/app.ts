@@ -6,6 +6,7 @@ import { chunkDiffs, oversizedDiffPaths, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
   compareCommitsSince,
+  createCheckRun,
   fetchCarriedInlineFindings,
   fetchChangedFiles,
   fetchContextFiles,
@@ -20,7 +21,7 @@ import { parseKeptIndices, parseReview } from './parse';
 import { buildUserPrompt, buildVerifyPrompt, systemPromptFor, VERIFY_SYSTEM_PROMPT } from './prompt';
 import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, sanitizeModelText, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
-import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
+import { annotationLevelFor, Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
 
 export type Octokit = ReturnType<typeof getOctokit>;
 
@@ -247,10 +248,17 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
 
-  const applyFailGate = (candidates: FailCandidate[]): void => {
+  const gateOutcome = (
+    candidates: FailCandidate[],
+  ): { failed: boolean; worst: ReturnType<typeof worstCandidate> } => {
     const worst = worstCandidate(candidates);
     const failed =
       worst !== undefined && config.failOn !== 'none' && meetsThreshold(worst.severity, config.failOn);
+    return { failed, worst };
+  };
+
+  const applyFailGate = (candidates: FailCandidate[]): void => {
+    const { failed, worst } = gateOutcome(candidates);
     deps.setOutput('failed', failed ? 'true' : 'false');
     if (failed && worst) {
       deps.setFailed(
@@ -737,7 +745,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let carriedFindings: Finding[] = [];
   let resolvedCount = 0;
   let repliedCount = 0;
-  if (config.postReview) {
+  // Post inline comments only when the output mode asks for them; a check-only
+  // run still reads carried findings from the existing comments for the gate.
+  if (config.postReview && config.output !== 'check') {
     const result = await replaceInlineComments(
       octokit,
       pullRequest.number,
@@ -760,6 +770,20 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       (finding) => !processedPathsForComments.has(finding.path),
     );
   }
+
+  const gateCandidates: FailCandidate[] = [
+    ...failCandidates(
+      anchored.map((finding) => finding.severity),
+      'anchored',
+    ),
+    ...(config.failOnUnanchored
+      ? failCandidates(
+          allUnanchored.map((finding) => finding.severity),
+          'unanchored',
+        )
+      : []),
+    ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
+  ];
 
   const body = renderSummaryBody(
     config.model,
@@ -794,6 +818,26 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info(body);
   }
 
+  if (config.output !== 'comments' && config.postReview) {
+    const checkAnnotations = anchored.map((finding) => ({
+      path: finding.path,
+      start_line: finding.line,
+      end_line: finding.end_line ?? finding.line,
+      annotation_level: annotationLevelFor(finding.severity),
+      title: sanitizeModelText(finding.title),
+      message: sanitizeModelText(finding.body) || sanitizeModelText(finding.title),
+    }));
+    const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
+    await createCheckRun(
+      octokit,
+      pullRequest.headSha,
+      'Ollama Review',
+      summary,
+      checkAnnotations,
+      conclusion,
+    );
+  }
+
   try {
     await deps.writeSummary(body);
   } catch (error) {
@@ -812,17 +856,5 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     ),
   );
 
-  applyFailGate([
-    ...failCandidates(
-      anchored.map((finding) => finding.severity),
-      'anchored',
-    ),
-    ...(config.failOnUnanchored
-      ? failCandidates(
-          allUnanchored.map((finding) => finding.severity),
-          'unanchored',
-        )
-      : []),
-    ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
-  ]);
+  applyFailGate(gateCandidates);
 }
