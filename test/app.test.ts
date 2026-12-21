@@ -428,23 +428,47 @@ describe('run', () => {
   });
 
   it('concludes a budget-exhausted check run as neutral', async () => {
+    const files = Array.from({ length: 3 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+    }));
     const chat: Deps['chat'] = async () => ({
       content: JSON.stringify({
-        summary: 'Partial.',
-        findings: [{ path: 'src/app.ts', line: 2, severity: 'major', title: 'T', body: 'B' }],
+        summary: 's',
+        findings: [{ path: 'file-0.ts', line: 2, severity: 'major', title: 'T', body: 'B' }],
       }),
-      usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+      usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
     });
 
     await run(
       deps(
         recorded,
-        { loadConfig: () => config({ output: 'check', maxTotalTokens: 5 }), chat },
+        {
+          loadConfig: () =>
+            config({ output: 'check', maxDiffChars: 100, maxTotalTokens: 1500, failOn: 'critical' }),
+          chat,
+        },
+        files,
+      ),
+    );
+
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+  });
+
+  it('concludes a passing check run as success when fail_on is set', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', failOn: 'critical' }) },
         oneFile,
       ),
     );
 
-    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'success');
   });
 
   it('posts a neutral check run when there are no changed files', async () => {
@@ -2190,6 +2214,35 @@ describe('run', () => {
       assert.equal(recorded.checkRuns.length, 1);
       assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
       assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+    });
+
+    it('posts a failure check run on a draft skip when a carried finding fails the gate', async () => {
+      setDraft(true);
+      const seed = {
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `blocker` - Carried blocker**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=blocker -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ output: 'check', failOn: 'critical' }) },
+          oneFile,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+      assert.equal(recorded.outputs.failed, 'true');
     });
 
     it('re-evaluates the gate and re-emits carried findings on a draft skip', async () => {

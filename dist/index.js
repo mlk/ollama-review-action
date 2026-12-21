@@ -36186,8 +36186,8 @@ async function run(deps = exports.defaultDeps) {
             : [];
         return applyFailGate([...carried, ...unanchoredCandidates]);
     };
-    // Early-exit paths post a neutral check run so a required `ollama-review`
-    // status check is satisfied rather than left pending forever.
+    // Early-exit paths post a check run so a required `ollama-review` status
+    // check is satisfied rather than left pending forever.
     const postCheckRun = async (summary, annotations, conclusion) => {
         if (config.output !== 'comments' && config.postReview) {
             try {
@@ -36204,13 +36204,13 @@ async function run(deps = exports.defaultDeps) {
             }
         }
     };
-    const postNeutralCheckRun = (summary, failed) => postCheckRun(summary, [], failed ? 'failure' : 'neutral');
+    const postEarlyExitCheckRun = (summary, failed) => postCheckRun(summary, [], failed ? 'failure' : 'neutral');
     if (pullRequest.draft && !config.reviewDrafts) {
         deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
         setNeutralOutputs();
         deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
         const failed = await applyCarriedGate();
-        await postNeutralCheckRun('Skipped: pull request is a draft (review_drafts is false).', failed);
+        await postEarlyExitCheckRun('Skipped: pull request is a draft (review_drafts is false).', failed);
         return;
     }
     deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
@@ -36219,7 +36219,7 @@ async function run(deps = exports.defaultDeps) {
         deps.info('No changed files to review.');
         setNeutralOutputs();
         const failed = await applyCarriedGate();
-        await postNeutralCheckRun('No changed files to review.', failed);
+        await postEarlyExitCheckRun('No changed files to review.', failed);
         return;
     }
     const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles, deps.info, deps.warning);
@@ -36229,7 +36229,7 @@ async function run(deps = exports.defaultDeps) {
         deps.info('Nothing to review after filtering.');
         setNeutralOutputs();
         const failed = await applyCarriedGate();
-        await postNeutralCheckRun('Nothing to review after filtering.', failed);
+        await postEarlyExitCheckRun('Nothing to review after filtering.', failed);
         return;
     }
     // Narrow to the files that changed since the last review, so a synchronize
@@ -36274,7 +36274,7 @@ async function run(deps = exports.defaultDeps) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
                 setNeutralOutputs();
                 const failed = await applyCarriedGate();
-                await postNeutralCheckRun('No new commits since the last review.', failed);
+                await postEarlyExitCheckRun('No new commits since the last review.', failed);
                 return;
             }
             const tryCompare = async (from, to, describe) => {
@@ -36324,7 +36324,7 @@ async function run(deps = exports.defaultDeps) {
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
                     }
-                    await postNeutralCheckRun('No reviewed files changed since the last review.', failed);
+                    await postEarlyExitCheckRun('No reviewed files changed since the last review.', failed);
                     return;
                 }
                 incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -36560,12 +36560,15 @@ async function run(deps = exports.defaultDeps) {
         const checkAnnotations = anchored.map((finding) => {
             const title = Array.from((0, render_1.sanitizeModelText)(finding.title)).slice(0, 255).join('');
             const body = (0, render_1.sanitizeModelText)(finding.body);
+            const level = (0, types_1.annotationLevelFor)(finding.severity);
             return {
                 path: finding.path,
                 start_line: finding.line,
-                end_line: finding.end_line ?? finding.line,
-                annotation_level: (0, types_1.annotationLevelFor)(finding.severity),
-                // GitHub caps annotation titles at 255 characters and messages at 64 KB.
+                // Clamp warning-level annotations to a single line: the Checks API has
+                // rejected multi-line warning ranges in the past, and a single-line
+                // range is safe under every interpretation.
+                end_line: level === 'warning' ? finding.line : (finding.end_line ?? finding.line),
+                annotation_level: level,
                 title,
                 message: clipBytes(body || title, 65536),
             };

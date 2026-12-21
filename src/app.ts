@@ -351,8 +351,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     return applyFailGate([...carried, ...unanchoredCandidates]);
   };
 
-  // Early-exit paths post a neutral check run so a required `ollama-review`
-  // status check is satisfied rather than left pending forever.
+  // Early-exit paths post a check run so a required `ollama-review` status
+  // check is satisfied rather than left pending forever.
   const postCheckRun = async (
     summary: string,
     annotations: CheckAnnotation[],
@@ -380,7 +380,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
-  const postNeutralCheckRun = (summary: string, failed: boolean): Promise<void> =>
+  const postEarlyExitCheckRun = (summary: string, failed: boolean): Promise<void> =>
     postCheckRun(summary, [], failed ? 'failure' : 'neutral');
 
   if (pullRequest.draft && !config.reviewDrafts) {
@@ -390,7 +390,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     setNeutralOutputs();
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
     const failed = await applyCarriedGate();
-    await postNeutralCheckRun('Skipped: pull request is a draft (review_drafts is false).', failed);
+    await postEarlyExitCheckRun('Skipped: pull request is a draft (review_drafts is false).', failed);
     return;
   }
 
@@ -401,7 +401,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info('No changed files to review.');
     setNeutralOutputs();
     const failed = await applyCarriedGate();
-    await postNeutralCheckRun('No changed files to review.', failed);
+    await postEarlyExitCheckRun('No changed files to review.', failed);
     return;
   }
 
@@ -412,7 +412,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
     const failed = await applyCarriedGate();
-    await postNeutralCheckRun('Nothing to review after filtering.', failed);
+    await postEarlyExitCheckRun('Nothing to review after filtering.', failed);
     return;
   }
 
@@ -464,7 +464,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         );
         setNeutralOutputs();
         const failed = await applyCarriedGate();
-        await postNeutralCheckRun('No new commits since the last review.', failed);
+        await postEarlyExitCheckRun('No new commits since the last review.', failed);
         return;
       }
 
@@ -549,7 +549,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
               MARKER_SUMMARY,
             );
           }
-          await postNeutralCheckRun('No reviewed files changed since the last review.', failed);
+          await postEarlyExitCheckRun('No reviewed files changed since the last review.', failed);
           return;
         }
         incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -877,12 +877,15 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     const checkAnnotations = anchored.map((finding) => {
       const title = Array.from(sanitizeModelText(finding.title)).slice(0, 255).join('');
       const body = sanitizeModelText(finding.body);
+      const level = annotationLevelFor(finding.severity);
       return {
         path: finding.path,
         start_line: finding.line,
-        end_line: finding.end_line ?? finding.line,
-        annotation_level: annotationLevelFor(finding.severity),
-        // GitHub caps annotation titles at 255 characters and messages at 64 KB.
+        // Clamp warning-level annotations to a single line: the Checks API has
+        // rejected multi-line warning ranges in the past, and a single-line
+        // range is safe under every interpretation.
+        end_line: level === 'warning' ? finding.line : (finding.end_line ?? finding.line),
+        annotation_level: level,
         title,
         message: clipBytes(body || title, 65536),
       };
