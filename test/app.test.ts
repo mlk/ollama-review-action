@@ -43,6 +43,8 @@ interface Seed {
     | Error;
   /** Maps review-comment database IDs to review-thread node IDs for resolution. */
   threadIds?: Record<number, string>;
+  /** When set, the check-run create call throws this error. */
+  checkRunError?: Error;
 }
 
 let recorded: Recorded;
@@ -172,6 +174,9 @@ function makeOctokit(
       },
       checks: {
         create: async (params: Record<string, unknown>) => {
+          if (seed.checkRunError) {
+            throw seed.checkRunError;
+          }
           state.checkRuns.push(params);
           return { data: { id: 200 } };
         },
@@ -386,6 +391,44 @@ describe('run', () => {
     );
 
     assert.equal(recorded.checkRuns.length, 0);
+  });
+
+  it('warns and continues when the check run creation fails', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check' }) },
+        oneFile,
+        {},
+        { checkRunError: new Error('403 Forbidden') },
+      ),
+    );
+
+    assert.ok(
+      recorded.warnings.some((warning) => /Failed to create the check run: 403 Forbidden/.test(warning)),
+    );
+    assert.equal(recorded.outputs.failed, 'false');
+  });
+
+  it('sanitises the check-run summary', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          loadConfig: () => config({ output: 'check' }),
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Fine <!-- ollama-review-action:inline -->',
+              findings: [{ path: 'src/app.ts', line: 2, severity: 'major', title: 'T', body: 'B' }],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { summary: string };
+    assert.doesNotMatch(output.summary, /ollama-review-action/);
   });
 
   it('includes the token usage in the summary comment', async () => {
@@ -2228,6 +2271,21 @@ describe('run', () => {
       assert.ok(summary, 'expected the summary comment to be updated in place');
       assert.match(String(summary?.body), /Incremental review/);
       assert.match(String(summary?.body), /:sha=sha123/);
+    });
+
+    it('does a full review with output=check even after a previous review', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'check' }) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
     });
 
     it('excludes a resolved stale finding from outputs and the gate', async () => {

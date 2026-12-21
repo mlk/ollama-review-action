@@ -36212,7 +36212,9 @@ async function run(deps = exports.defaultDeps) {
     catch (error) {
         mergeBaseError = error.message;
     }
-    if (config.incremental) {
+    // Check-only output has no inline comments to carry findings from, so it
+    // must always review the full diff rather than narrow incrementally.
+    if (config.incremental && config.output !== 'check') {
         await loadPrevious();
         if (previousError) {
             throw previousError;
@@ -36517,16 +36519,26 @@ async function run(deps = exports.defaultDeps) {
         deps.info(body);
     }
     if (config.output !== 'comments' && config.postReview) {
-        const checkAnnotations = anchored.map((finding) => ({
-            path: finding.path,
-            start_line: finding.line,
-            end_line: finding.end_line ?? finding.line,
-            annotation_level: (0, types_1.annotationLevelFor)(finding.severity),
-            title: (0, render_1.sanitizeModelText)(finding.title),
-            message: (0, render_1.sanitizeModelText)(finding.body) || (0, render_1.sanitizeModelText)(finding.title),
-        }));
+        const checkAnnotations = anchored.map((finding) => {
+            const title = (0, render_1.sanitizeModelText)(finding.title);
+            const message = (0, render_1.sanitizeModelText)(finding.body) || title;
+            return {
+                path: finding.path,
+                start_line: finding.line,
+                end_line: finding.end_line ?? finding.line,
+                annotation_level: (0, types_1.annotationLevelFor)(finding.severity),
+                // GitHub caps annotation titles at 255 chars and messages at 64 KB.
+                title: title.slice(0, 255),
+                message: message.length > 65536 ? message.slice(0, 65536) : message,
+            };
+        });
         const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
-        await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'Ollama Review', summary, checkAnnotations, conclusion);
+        try {
+            await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'Ollama Review', (0, render_1.sanitizeModelText)(summary), checkAnnotations, conclusion);
+        }
+        catch (error) {
+            deps.warning(`Failed to create the check run: ${error.message}`);
+        }
     }
     try {
         await deps.writeSummary(body);

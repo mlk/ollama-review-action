@@ -381,7 +381,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     mergeBaseError = (error as Error).message;
   }
 
-  if (config.incremental) {
+  // Check-only output has no inline comments to carry findings from, so it
+  // must always review the full diff rather than narrow incrementally.
+  if (config.incremental && config.output !== 'check') {
     await loadPrevious();
     if (previousError) {
       throw previousError;
@@ -819,23 +821,34 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   }
 
   if (config.output !== 'comments' && config.postReview) {
-    const checkAnnotations = anchored.map((finding) => ({
-      path: finding.path,
-      start_line: finding.line,
-      end_line: finding.end_line ?? finding.line,
-      annotation_level: annotationLevelFor(finding.severity),
-      title: sanitizeModelText(finding.title),
-      message: sanitizeModelText(finding.body) || sanitizeModelText(finding.title),
-    }));
+    const checkAnnotations = anchored.map((finding) => {
+      const title = sanitizeModelText(finding.title);
+      const message = sanitizeModelText(finding.body) || title;
+      return {
+        path: finding.path,
+        start_line: finding.line,
+        end_line: finding.end_line ?? finding.line,
+        annotation_level: annotationLevelFor(finding.severity),
+        // GitHub caps annotation titles at 255 chars and messages at 64 KB.
+        title: title.slice(0, 255),
+        message: message.length > 65536 ? message.slice(0, 65536) : message,
+      };
+    });
     const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
-    await createCheckRun(
-      octokit,
-      pullRequest.headSha,
-      'Ollama Review',
-      summary,
-      checkAnnotations,
-      conclusion,
-    );
+    try {
+      await createCheckRun(
+        octokit,
+        pullRequest.headSha,
+        'Ollama Review',
+        sanitizeModelText(summary),
+        checkAnnotations,
+        conclusion,
+      );
+    } catch (error) {
+      deps.warning(
+        `Failed to create the check run: ${(error as Error).message}`,
+      );
+    }
   }
 
   try {
