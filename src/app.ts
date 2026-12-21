@@ -259,6 +259,18 @@ function clipBytes(text: string, maxBytes: number): string {
   return result;
 }
 
+/** Appends an "Other observations" list of findings to a check-run summary. */
+function appendFindings(text: string, findings: Finding[]): string {
+  if (findings.length === 0) {
+    return text;
+  }
+  const items = findings.map(
+    (finding) =>
+      `- **\`${finding.severity}\`** ${sanitizeModelText(finding.title)} - \`${sanitizeModelText(finding.path)}\` (line ${finding.line})`,
+  );
+  return `${text}\n\n### Other observations\n${items.join('\n')}`;
+}
+
 export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
@@ -311,14 +323,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
-  const applyCarriedGate = async (): Promise<boolean> => {
+  const applyCarriedGate = async (): Promise<{ failed: boolean; findings: Finding[] }> => {
     await loadPrevious();
     if (previousError && config.failOn !== 'none') {
       deps.setOutput('failed', 'true');
       deps.setFailed(
         `Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`,
       );
-      return true;
+      return { failed: true, findings: [] };
     }
     if (previousError) {
       deps.info(
@@ -330,10 +342,11 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       pullRequest.number,
       MARKER_INLINE,
     );
+    const unanchoredFindings = previous?.unanchoredFindings ?? [];
     deps.setOutput(
       'findings_json',
       serializeFindingsJson(
-        [...(previous?.unanchoredFindings ?? []), ...carriedFindings],
+        [...unanchoredFindings, ...carriedFindings],
         (message) => deps.warning(message),
       ),
     );
@@ -348,7 +361,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             'unanchored',
           )
         : [];
-    return applyFailGate([...carried, ...unanchoredCandidates]);
+    const failed = applyFailGate([...carried, ...unanchoredCandidates]);
+    return { failed, findings: [...carriedFindings, ...unanchoredFindings] };
   };
 
   // Early-exit paths post a check run so a required `ollama-review` status
@@ -380,8 +394,12 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
-  const postEarlyExitCheckRun = (summary: string, failed: boolean): Promise<void> =>
-    postCheckRun(summary, [], failed ? 'failure' : 'neutral');
+  const postEarlyExitCheckRun = (
+    summary: string,
+    failed: boolean,
+    findings: Finding[],
+  ): Promise<void> =>
+    postCheckRun(appendFindings(summary, findings), [], failed ? 'failure' : 'neutral');
 
   if (pullRequest.draft && !config.reviewDrafts) {
     deps.info(
@@ -389,8 +407,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     );
     setNeutralOutputs();
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-    const failed = await applyCarriedGate();
-    await postEarlyExitCheckRun('Skipped: pull request is a draft (review_drafts is false).', failed);
+    const outcome = await applyCarriedGate();
+    await postEarlyExitCheckRun('Skipped: pull request is a draft (review_drafts is false).', outcome.failed, outcome.findings);
     return;
   }
 
@@ -400,8 +418,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   if (files.length === 0) {
     deps.info('No changed files to review.');
     setNeutralOutputs();
-    const failed = await applyCarriedGate();
-    await postEarlyExitCheckRun('No changed files to review.', failed);
+    const outcome = await applyCarriedGate();
+    await postEarlyExitCheckRun('No changed files to review.', outcome.failed, outcome.findings);
     return;
   }
 
@@ -411,8 +429,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
-    const failed = await applyCarriedGate();
-    await postEarlyExitCheckRun('Nothing to review after filtering.', failed);
+    const outcome = await applyCarriedGate();
+    await postEarlyExitCheckRun('Nothing to review after filtering.', outcome.failed, outcome.findings);
     return;
   }
 
@@ -463,8 +481,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
         setNeutralOutputs();
-        const failed = await applyCarriedGate();
-        await postEarlyExitCheckRun('No new commits since the last review.', failed);
+        const outcome = await applyCarriedGate();
+        await postEarlyExitCheckRun('No new commits since the last review.', outcome.failed, outcome.findings);
         return;
       }
 
@@ -540,7 +558,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
           setNeutralOutputs();
-          const failed = await applyCarriedGate();
+          const outcome = await applyCarriedGate();
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
               octokit,
@@ -549,7 +567,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
               MARKER_SUMMARY,
             );
           }
-          await postEarlyExitCheckRun('No reviewed files changed since the last review.', failed);
+          await postEarlyExitCheckRun('No reviewed files changed since the last review.', outcome.failed, outcome.findings);
           return;
         }
         incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -847,7 +865,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     allUnanchored,
     sawUsage ? totalUsage : undefined,
     {
-      ...(budgetExhausted
+      ...(budgetExhausted || config.output === 'check'
         ? {}
         : {
             headSha: pullRequest.headSha || undefined,
@@ -877,15 +895,13 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     const checkAnnotations = anchored.map((finding) => {
       const title = Array.from(sanitizeModelText(finding.title)).slice(0, 255).join('');
       const body = sanitizeModelText(finding.body);
-      const level = annotationLevelFor(finding.severity);
       return {
         path: finding.path,
         start_line: finding.line,
-        // Clamp warning-level annotations to a single line: the Checks API has
-        // rejected multi-line warning ranges in the past, and a single-line
-        // range is safe under every interpretation.
-        end_line: level === 'warning' ? finding.line : (finding.end_line ?? finding.line),
-        annotation_level: level,
+        // Single line only: multi-line annotation ranges have been rejected in
+        // some Checks API versions, and a single line is safe everywhere.
+        end_line: finding.line,
+        annotation_level: annotationLevelFor(finding.severity),
         title,
         message: clipBytes(body || title, 65536),
       };
@@ -897,18 +913,10 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         ? 'neutral'
         : 'success';
     // Name unanchored and carried findings so a failure with no annotation is still explained.
-    const checkSummary = (() => {
-      let text = sanitizeModelText(summary);
-      const extra = [...allUnanchored, ...carriedFindings];
-      if (extra.length > 0) {
-        const items = extra.map(
-          (finding) =>
-            `- **\`${finding.severity}\`** ${sanitizeModelText(finding.title)} - \`${sanitizeModelText(finding.path)}\` (line ${finding.line})`,
-        );
-        text += `\n\n### Other observations\n${items.join('\n')}`;
-      }
-      return text;
-    })();
+    const checkSummary = appendFindings(sanitizeModelText(summary), [
+      ...allUnanchored,
+      ...carriedFindings,
+    ]);
     await postCheckRun(checkSummary, checkAnnotations, conclusion);
   }
 

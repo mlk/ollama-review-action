@@ -381,6 +381,29 @@ describe('run', () => {
     assert.equal(annotation?.message, 'Here is why.');
   });
 
+  it('clips annotation titles and messages to the Checks API caps', async () => {
+    const longTitle = 'a'.repeat(254) + '\u{1F600}';
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [
+          { path: 'src/app.ts', line: 2, severity: 'major', title: `${longTitle}extra`, body: 'b'.repeat(70000) },
+        ],
+      }),
+    });
+
+    await run(
+      deps(recorded, { loadConfig: () => config({ output: 'check' }), chat }, oneFile),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { annotations: Array<Record<string, unknown>> };
+    const annotation = output.annotations[0];
+    const title = String(annotation?.title);
+    assert.equal(Array.from(title).length, 255);
+    assert.ok(title.endsWith('\u{1F600}'));
+    assert.equal(String(annotation?.message).length, 65536);
+  });
+
   it('does not create a check run with post_review=false', async () => {
     await run(
       deps(
