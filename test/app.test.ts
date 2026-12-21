@@ -27,7 +27,6 @@ interface Recorded {
   replies: Array<Record<string, unknown>>;
   graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }>;
   checkRuns: Array<Record<string, unknown>>;
-  checkRunUpdates: Array<Record<string, unknown>>;
 }
 
 interface Seed {
@@ -65,7 +64,6 @@ function emptyRecorded(): Recorded {
     replies: [],
     graphqlCalls: [],
     checkRuns: [],
-    checkRunUpdates: [],
   };
 }
 
@@ -180,10 +178,7 @@ function makeOctokit(
           state.checkRuns.push(params);
           return { data: { id: 200 } };
         },
-        update: async (params: Record<string, unknown>) => {
-          state.checkRunUpdates.push(params);
-          return { data: { id: 200 } };
-        },
+        update: async () => ({ data: { id: 200 } }),
       },
       repos: {
         getContent,
@@ -448,6 +443,9 @@ describe('run', () => {
       recorded.warnings.some((warning) => /Failed to create the check run: 403 Forbidden/.test(warning)),
     );
     assert.equal(recorded.failures.length, 0);
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 1);
+    assert.ok(recorded.created.some((call) => 'issue_number' in call), 'summary comment still posted');
   });
 
   it('concludes a budget-exhausted check run as neutral', async () => {
@@ -482,6 +480,38 @@ describe('run', () => {
     assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
   });
 
+  it('concludes failure when the gate trips even with the budget exhausted', async () => {
+    const files = Array.from({ length: 3 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+    }));
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [{ path: 'file-0.ts', line: 2, severity: 'critical', title: 'T', body: 'B' }],
+      }),
+      usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+    });
+
+    await run(
+      deps(
+        recorded,
+        {
+          loadConfig: () =>
+            config({ output: 'check', maxDiffChars: 100, maxTotalTokens: 1500, failOn: 'critical' }),
+          chat,
+        },
+        files,
+      ),
+    );
+
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+  });
+
   it('concludes a passing check run as success when fail_on is set', async () => {
     await run(
       deps(
@@ -492,6 +522,24 @@ describe('run', () => {
     );
 
     assert.equal(recorded.checkRuns[0]?.conclusion, 'success');
+  });
+
+  it('lists unanchored findings in the summary but not as annotations', async () => {
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [{ path: 'src/app.ts', line: 99, severity: 'critical', title: 'Loose end', body: 'No line.' }],
+      }),
+    });
+
+    await run(
+      deps(recorded, { loadConfig: () => config({ output: 'check', failOn: 'critical' }), chat }, oneFile),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { annotations: unknown[]; summary: string };
+    assert.equal(output.annotations.length, 0);
+    assert.match(output.summary, /Loose end/);
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
   });
 
   it('posts a neutral check run when there are no changed files', async () => {
@@ -2264,6 +2312,24 @@ describe('run', () => {
       );
 
       assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+    });
+
+    it('posts a failure check run when a draft skip fails closed on unreadable state', async () => {
+      setDraft(true);
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ output: 'check', failOn: 'critical' }) },
+          oneFile,
+          {},
+          { issueCommentsError: new Error('boom') },
+        ),
+      );
+
       assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
       assert.equal(recorded.outputs.failed, 'true');
     });
