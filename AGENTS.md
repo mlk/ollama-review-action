@@ -161,7 +161,8 @@ before pushing:
   ready.
 - **A skip or early-return path must set the documented action outputs to neutral values**
   (`summary=''`, `findings_count=0`, `comment_id=''`, `failed=false`, `budget_exhausted=false`,
-  `findings_json='[]'`), and its tests must pin the full outputs object.
+  `findings_json='[]'`) - except on the re-evaluating paths below - and its tests must pin the
+  full outputs object.
 - **The no-op and early-exit paths that re-evaluate `fail_on`** set `failed` from that
   re-evaluation instead of the neutral `false` - against carried findings when persisted state
   can be read, or failing closed when it cannot. The paths that can read carried state also
