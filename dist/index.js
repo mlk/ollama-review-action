@@ -36534,7 +36534,7 @@ async function run(deps = exports.defaultDeps) {
         });
         const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
         try {
-            await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'Ollama Review', (0, render_1.sanitizeModelText)(summary), checkAnnotations, conclusion);
+            await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', (0, render_1.sanitizeModelText)(summary), checkAnnotations, conclusion);
         }
         catch (error) {
             deps.warning(`Failed to create the check run: ${error.message}`);
@@ -37494,12 +37494,12 @@ const MAX_ANNOTATIONS_PER_REQUEST = 50;
  * the given conclusion. Annotations are sent in batches of 50: the first batch
  * is created with the run, and each later batch is appended with an update.
  */
-async function createCheckRun(octokit, headSha, title, summary, annotations, conclusion) {
+async function createCheckRun(octokit, headSha, name, title, summary, annotations, conclusion) {
     const { owner, repo } = ownerRepo();
     const { data } = await octokit.rest.checks.create({
         owner,
         repo,
-        name: 'ollama-review',
+        name,
         head_sha: headSha,
         status: 'completed',
         conclusion,

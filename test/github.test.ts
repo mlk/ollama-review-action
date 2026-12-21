@@ -1355,6 +1355,7 @@ describe('createCheckRun', () => {
     await createCheckRun(
       octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
       'sha123',
+      'ollama-review',
       'Ollama Review',
       'Summary text',
       annotations,
@@ -1387,6 +1388,7 @@ describe('createCheckRun', () => {
     await createCheckRun(
       octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
       'sha123',
+      'ollama-review',
       'Ollama Review',
       'Summary',
       annotations,
@@ -1405,6 +1407,7 @@ describe('createCheckRun', () => {
     await createCheckRun(
       octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
       'sha123',
+      'ollama-review',
       'Ollama Review',
       'Summary',
       annotations,

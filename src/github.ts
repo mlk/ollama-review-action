@@ -862,6 +862,7 @@ const MAX_ANNOTATIONS_PER_REQUEST = 50;
 export async function createCheckRun(
   octokit: ReturnType<typeof getOctokit>,
   headSha: string,
+  name: string,
   title: string,
   summary: string,
   annotations: CheckAnnotation[],
@@ -872,7 +873,7 @@ export async function createCheckRun(
   const { data } = await octokit.rest.checks.create({
     owner,
     repo,
-    name: 'ollama-review',
+    name,
     head_sha: headSha,
     status: 'completed',
     conclusion,

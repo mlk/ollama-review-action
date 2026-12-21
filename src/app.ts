@@ -839,6 +839,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       await createCheckRun(
         octokit,
         pullRequest.headSha,
+        'ollama-review',
         'Ollama Review',
         sanitizeModelText(summary),
         checkAnnotations,
