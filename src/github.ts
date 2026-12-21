@@ -889,15 +889,21 @@ export async function createCheckRun(
     index < annotations.length;
     index += MAX_ANNOTATIONS_PER_REQUEST
   ) {
-    await octokit.rest.checks.update({
-      owner,
-      repo,
-      check_run_id: data.id,
-      output: {
-        title,
-        summary,
-        annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
-      },
-    });
+    try {
+      await octokit.rest.checks.update({
+        owner,
+        repo,
+        check_run_id: data.id,
+        output: {
+          title,
+          summary,
+          annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
+        },
+      });
+    } catch (error) {
+      throw new Error(
+        `Failed to append annotation batch at index ${index} (${index} of ${annotations.length} posted): ${(error as Error).message}`,
+      );
+    }
   }
 }

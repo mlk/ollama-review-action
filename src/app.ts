@@ -244,8 +244,19 @@ function serializeFindingsJson(
   return truncated ? JSON.stringify([truncated]) : '[]';
 }
 
-export async function run(deps: Deps = defaultDeps): Promise<void> {
-  const config = deps.loadConfig();
+/** Truncates text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+function clipBytes(text: string, maxBytes: number): string {
+  let result = '';
+  for (const char of text) {
+    if (Buffer.byteLength(result + char, 'utf8') > maxBytes) {
+      break;
+    }
+    result += char;
+  }
+  return result;
+}
+
+export async function run(deps: Deps = defaultDeps): Promise<void> {  const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
 
   const gateOutcome = (
@@ -335,6 +346,26 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     applyFailGate([...carried, ...unanchoredCandidates]);
   };
 
+  // Early-exit paths post a neutral check run so a required `ollama-review`
+  // status check is satisfied rather than left pending forever.
+  const postNeutralCheckRun = async (summary: string): Promise<void> => {
+    if (config.output !== 'comments' && config.postReview) {
+      try {
+        await createCheckRun(
+          octokit,
+          pullRequest.headSha,
+          'ollama-review',
+          'Ollama Review',
+          summary,
+          [],
+          'neutral',
+        );
+      } catch (error) {
+        deps.warning(`Failed to create the check run: ${(error as Error).message}`);
+      }
+    }
+  };
+
   if (pullRequest.draft && !config.reviewDrafts) {
     deps.info(
       'Pull request is a draft and review_drafts is false - skipping the review.',
@@ -342,6 +373,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     setNeutralOutputs();
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
     await applyCarriedGate();
+    await postNeutralCheckRun('Skipped: pull request is a draft (review_drafts is false).');
     return;
   }
 
@@ -352,6 +384,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info('No changed files to review.');
     setNeutralOutputs();
     await applyCarriedGate();
+    await postNeutralCheckRun('No changed files to review.');
     return;
   }
 
@@ -362,6 +395,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
     await applyCarriedGate();
+    await postNeutralCheckRun('Nothing to review after filtering.');
     return;
   }
 
@@ -413,6 +447,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         );
         setNeutralOutputs();
         await applyCarriedGate();
+        await postNeutralCheckRun('No new commits since the last review.');
         return;
       }
 
@@ -497,6 +532,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
               MARKER_SUMMARY,
             );
           }
+          await postNeutralCheckRun('No reviewed files changed since the last review.');
           return;
         }
         incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -822,33 +858,53 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
 
   if (config.output !== 'comments' && config.postReview) {
     const checkAnnotations = anchored.map((finding) => {
-      const title = sanitizeModelText(finding.title);
-      const message = sanitizeModelText(finding.body) || title;
+      const title = Array.from(sanitizeModelText(finding.title)).slice(0, 255).join('');
+      const body = sanitizeModelText(finding.body);
       return {
         path: finding.path,
         start_line: finding.line,
         end_line: finding.end_line ?? finding.line,
         annotation_level: annotationLevelFor(finding.severity),
-        // GitHub caps annotation titles at 255 chars and messages at 64 KB.
-        title: title.slice(0, 255),
-        message: message.length > 65536 ? message.slice(0, 65536) : message,
+        // GitHub caps annotation titles at 255 characters and messages at 64 KB.
+        title,
+        message: clipBytes(body || title, 65536),
       };
     });
-    const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
+    const conclusion: 'success' | 'failure' | 'neutral' =
+      budgetExhausted || config.failOn === 'none'
+        ? 'neutral'
+        : gateOutcome(gateCandidates).failed
+          ? 'failure'
+          : 'success';
+    // Name unanchored findings so a failure with no annotation is still explained.
+    const checkSummary = (() => {
+      let text = sanitizeModelText(summary);
+      if (allUnanchored.length > 0) {
+        const items = allUnanchored.map(
+          (finding) =>
+            `- **\`${finding.severity}\`** ${sanitizeModelText(finding.title)} - \`${sanitizeModelText(finding.path)}\` (line ${finding.line})`,
+        );
+        text += `\n\n### Other observations\n${items.join('\n')}`;
+      }
+      return text;
+    })();
     try {
       await createCheckRun(
         octokit,
         pullRequest.headSha,
         'ollama-review',
         'Ollama Review',
-        sanitizeModelText(summary),
+        checkSummary,
         checkAnnotations,
         conclusion,
       );
     } catch (error) {
-      deps.warning(
-        `Failed to create the check run: ${(error as Error).message}`,
-      );
+      const message = `Failed to create the check run: ${(error as Error).message}`;
+      if (config.output === 'check') {
+        deps.setFailed(message);
+      } else {
+        deps.warning(message);
+      }
     }
   }
 

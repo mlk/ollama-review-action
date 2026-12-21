@@ -339,7 +339,7 @@ describe('run', () => {
     assert.equal(checkRun?.name, 'ollama-review');
     assert.equal(checkRun?.head_sha, 'sha123');
     assert.equal(checkRun?.status, 'completed');
-    assert.equal(checkRun?.conclusion, 'success');
+    assert.equal(checkRun?.conclusion, 'neutral');
 
     const inline = recorded.created.filter((call) => 'path' in call);
     assert.equal(inline.length, 0);
@@ -393,7 +393,7 @@ describe('run', () => {
     assert.equal(recorded.checkRuns.length, 0);
   });
 
-  it('warns and continues when the check run creation fails', async () => {
+  it('fails the job when the check run creation fails with output=check', async () => {
     await run(
       deps(
         recorded,
@@ -405,9 +405,62 @@ describe('run', () => {
     );
 
     assert.ok(
-      recorded.warnings.some((warning) => /Failed to create the check run: 403 Forbidden/.test(warning)),
+      recorded.failures.some((failure) => /Failed to create the check run: 403 Forbidden/.test(failure)),
     );
     assert.equal(recorded.outputs.failed, 'false');
+  });
+
+  it('warns and continues when the check run creation fails with output=both', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'both' }) },
+        oneFile,
+        {},
+        { checkRunError: new Error('403 Forbidden') },
+      ),
+    );
+
+    assert.ok(
+      recorded.warnings.some((warning) => /Failed to create the check run: 403 Forbidden/.test(warning)),
+    );
+    assert.equal(recorded.failures.length, 0);
+  });
+
+  it('concludes a budget-exhausted check run as neutral', async () => {
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 'Partial.',
+        findings: [{ path: 'src/app.ts', line: 2, severity: 'major', title: 'T', body: 'B' }],
+      }),
+      usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+    });
+
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', maxTotalTokens: 5 }), chat },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+  });
+
+  it('posts a neutral check run when there are no changed files', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, []));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+    assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+  });
+
+  it('posts a neutral check run when nothing is reviewable', async () => {
+    const deletedFile = [{ filename: 'src/gone.ts', status: 'removed', additions: 0, deletions: 1 }];
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, deletedFile));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
   });
 
   it('sanitises the check-run summary', async () => {
@@ -2111,6 +2164,16 @@ describe('run', () => {
         findings_json: '[]',
         failed: 'false',
       });
+    });
+
+    it('posts a neutral check run on a draft skip with output=check', async () => {
+      setDraft(true);
+
+      await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+      assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
     });
 
     it('re-evaluates the gate and re-emits carried findings on a draft skip', async () => {

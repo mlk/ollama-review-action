@@ -1421,12 +1421,42 @@ describe('createCheckRun', () => {
     assert.equal((firstCreate.annotations as unknown[]).length, 50);
 
     const firstUpdate = (updated[0] as Record<string, unknown>).output as Record<string, unknown>;
+    assert.equal((updated[0] as Record<string, unknown>).check_run_id, 42);
+    assert.equal((updated[0] as Record<string, unknown>).owner, 'owner');
+    assert.equal((updated[0] as Record<string, unknown>).repo, 'repo');
     assert.equal((firstUpdate.annotations as unknown[]).length, 50);
     assert.deepEqual(firstUpdate.annotations, annotations.slice(50, 100));
 
     const secondUpdate = (updated[1] as Record<string, unknown>).output as Record<string, unknown>;
     assert.equal((secondUpdate.annotations as unknown[]).length, 20);
     assert.deepEqual(secondUpdate.annotations, annotations.slice(100, 120));
+  });
+
+  it('propagates a failing update with the batch position', async () => {
+    const octokit = {
+      rest: {
+        checks: {
+          create: async () => ({ data: { id: 42 } }),
+          update: async () => {
+            throw new Error('boom');
+          },
+        },
+      },
+    };
+    const annotations = Array.from({ length: 120 }, (_, index) => annotation(index));
+
+    await assert.rejects(
+      createCheckRun(
+        octokit as unknown as ReturnType<typeof github.getOctokit>,
+        'sha123',
+        'ollama-review',
+        'Ollama Review',
+        'Summary',
+        annotations,
+        'neutral',
+      ),
+      /Failed to append annotation batch at index 50 \(50 of 120 posted\): boom/,
+    );
   });
 });
 

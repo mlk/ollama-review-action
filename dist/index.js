@@ -36115,6 +36115,17 @@ function serializeFindingsJson(findings, warn) {
         : undefined;
     return truncated ? JSON.stringify([truncated]) : '[]';
 }
+/** Truncates text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+function clipBytes(text, maxBytes) {
+    let result = '';
+    for (const char of text) {
+        if (Buffer.byteLength(result + char, 'utf8') > maxBytes) {
+            break;
+        }
+        result += char;
+    }
+    return result;
+}
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
     const octokit = deps.getOctokit(config.token);
@@ -36172,11 +36183,24 @@ async function run(deps = exports.defaultDeps) {
             : [];
         applyFailGate([...carried, ...unanchoredCandidates]);
     };
+    // Early-exit paths post a neutral check run so a required `ollama-review`
+    // status check is satisfied rather than left pending forever.
+    const postNeutralCheckRun = async (summary) => {
+        if (config.output !== 'comments' && config.postReview) {
+            try {
+                await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', summary, [], 'neutral');
+            }
+            catch (error) {
+                deps.warning(`Failed to create the check run: ${error.message}`);
+            }
+        }
+    };
     if (pullRequest.draft && !config.reviewDrafts) {
         deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
         setNeutralOutputs();
         deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
         await applyCarriedGate();
+        await postNeutralCheckRun('Skipped: pull request is a draft (review_drafts is false).');
         return;
     }
     deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
@@ -36185,6 +36209,7 @@ async function run(deps = exports.defaultDeps) {
         deps.info('No changed files to review.');
         setNeutralOutputs();
         await applyCarriedGate();
+        await postNeutralCheckRun('No changed files to review.');
         return;
     }
     const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles, deps.info, deps.warning);
@@ -36194,6 +36219,7 @@ async function run(deps = exports.defaultDeps) {
         deps.info('Nothing to review after filtering.');
         setNeutralOutputs();
         await applyCarriedGate();
+        await postNeutralCheckRun('Nothing to review after filtering.');
         return;
     }
     // Narrow to the files that changed since the last review, so a synchronize
@@ -36238,6 +36264,7 @@ async function run(deps = exports.defaultDeps) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
                 setNeutralOutputs();
                 await applyCarriedGate();
+                await postNeutralCheckRun('No new commits since the last review.');
                 return;
             }
             const tryCompare = async (from, to, describe) => {
@@ -36287,6 +36314,7 @@ async function run(deps = exports.defaultDeps) {
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
                     }
+                    await postNeutralCheckRun('No reviewed files changed since the last review.');
                     return;
                 }
                 incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -36520,24 +36548,43 @@ async function run(deps = exports.defaultDeps) {
     }
     if (config.output !== 'comments' && config.postReview) {
         const checkAnnotations = anchored.map((finding) => {
-            const title = (0, render_1.sanitizeModelText)(finding.title);
-            const message = (0, render_1.sanitizeModelText)(finding.body) || title;
+            const title = Array.from((0, render_1.sanitizeModelText)(finding.title)).slice(0, 255).join('');
+            const body = (0, render_1.sanitizeModelText)(finding.body);
             return {
                 path: finding.path,
                 start_line: finding.line,
                 end_line: finding.end_line ?? finding.line,
                 annotation_level: (0, types_1.annotationLevelFor)(finding.severity),
-                // GitHub caps annotation titles at 255 chars and messages at 64 KB.
-                title: title.slice(0, 255),
-                message: message.length > 65536 ? message.slice(0, 65536) : message,
+                // GitHub caps annotation titles at 255 characters and messages at 64 KB.
+                title,
+                message: clipBytes(body || title, 65536),
             };
         });
-        const conclusion = gateOutcome(gateCandidates).failed ? 'failure' : 'success';
+        const conclusion = budgetExhausted || config.failOn === 'none'
+            ? 'neutral'
+            : gateOutcome(gateCandidates).failed
+                ? 'failure'
+                : 'success';
+        // Name unanchored findings so a failure with no annotation is still explained.
+        const checkSummary = (() => {
+            let text = (0, render_1.sanitizeModelText)(summary);
+            if (allUnanchored.length > 0) {
+                const items = allUnanchored.map((finding) => `- **\`${finding.severity}\`** ${(0, render_1.sanitizeModelText)(finding.title)} - \`${(0, render_1.sanitizeModelText)(finding.path)}\` (line ${finding.line})`);
+                text += `\n\n### Other observations\n${items.join('\n')}`;
+            }
+            return text;
+        })();
         try {
-            await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', (0, render_1.sanitizeModelText)(summary), checkAnnotations, conclusion);
+            await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', checkSummary, checkAnnotations, conclusion);
         }
         catch (error) {
-            deps.warning(`Failed to create the check run: ${error.message}`);
+            const message = `Failed to create the check run: ${error.message}`;
+            if (config.output === 'check') {
+                deps.setFailed(message);
+            }
+            else {
+                deps.warning(message);
+            }
         }
     }
     try {
@@ -37510,16 +37557,21 @@ async function createCheckRun(octokit, headSha, name, title, summary, annotation
         },
     });
     for (let index = MAX_ANNOTATIONS_PER_REQUEST; index < annotations.length; index += MAX_ANNOTATIONS_PER_REQUEST) {
-        await octokit.rest.checks.update({
-            owner,
-            repo,
-            check_run_id: data.id,
-            output: {
-                title,
-                summary,
-                annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
-            },
-        });
+        try {
+            await octokit.rest.checks.update({
+                owner,
+                repo,
+                check_run_id: data.id,
+                output: {
+                    title,
+                    summary,
+                    annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
+                },
+            });
+        }
+        catch (error) {
+            throw new Error(`Failed to append annotation batch at index ${index} (${index} of ${annotations.length} posted): ${error.message}`);
+        }
     }
 }
 
