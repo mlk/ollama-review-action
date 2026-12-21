@@ -585,6 +585,22 @@ describe('run', () => {
     assert.match(String(summary?.body), /1 finding\./);
   });
 
+  it('emits check-run annotations only for findings the verify pass kept', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [1] });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true, output: 'check' }) },
+        oneFile,
+      ),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { annotations: Array<Record<string, unknown>> };
+    assert.equal(output.annotations.length, 1);
+    assert.equal(output.annotations[0]?.title, 'Real issue');
+  });
+
   it('keeps original findings and warns when the verify call fails', async () => {
     const fake = verifyChat({
       reviewFindings: [keepFinding],

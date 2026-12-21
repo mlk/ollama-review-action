@@ -259,7 +259,8 @@ function clipBytes(text: string, maxBytes: number): string {
   return result;
 }
 
-export async function run(deps: Deps = defaultDeps): Promise<void> {  const config = deps.loadConfig();
+export async function run(deps: Deps = defaultDeps): Promise<void> {
+  const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
 
   const gateOutcome = (
@@ -271,7 +272,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
     return { failed, worst };
   };
 
-  const applyFailGate = (candidates: FailCandidate[]): void => {
+  const applyFailGate = (candidates: FailCandidate[]): boolean => {
     const { failed, worst } = gateOutcome(candidates);
     deps.setOutput('failed', failed ? 'true' : 'false');
     if (failed && worst) {
@@ -281,6 +282,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
         )}.`,
       );
     }
+    return failed;
   };
 
   const setNeutralOutputs = (): void => {
@@ -309,14 +311,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
     }
   };
 
-  const applyCarriedGate = async (): Promise<void> => {
+  const applyCarriedGate = async (): Promise<boolean> => {
     await loadPrevious();
     if (previousError && config.failOn !== 'none') {
       deps.setOutput('failed', 'true');
       deps.setFailed(
         `Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`,
       );
-      return;
+      return true;
     }
     if (previousError) {
       deps.info(
@@ -346,7 +348,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
             'unanchored',
           )
         : [];
-    applyFailGate([...carried, ...unanchoredCandidates]);
+    return applyFailGate([...carried, ...unanchoredCandidates]);
   };
 
   // Early-exit paths post a neutral check run so a required `ollama-review`
@@ -378,8 +380,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
     }
   };
 
-  const postNeutralCheckRun = (summary: string): Promise<void> =>
-    postCheckRun(summary, [], 'neutral');
+  const postNeutralCheckRun = (summary: string, failed: boolean): Promise<void> =>
+    postCheckRun(summary, [], failed ? 'failure' : 'neutral');
 
   if (pullRequest.draft && !config.reviewDrafts) {
     deps.info(
@@ -387,8 +389,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
     );
     setNeutralOutputs();
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-    await applyCarriedGate();
-    await postNeutralCheckRun('Skipped: pull request is a draft (review_drafts is false).');
+    const failed = await applyCarriedGate();
+    await postNeutralCheckRun('Skipped: pull request is a draft (review_drafts is false).', failed);
     return;
   }
 
@@ -398,8 +400,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
   if (files.length === 0) {
     deps.info('No changed files to review.');
     setNeutralOutputs();
-    await applyCarriedGate();
-    await postNeutralCheckRun('No changed files to review.');
+    const failed = await applyCarriedGate();
+    await postNeutralCheckRun('No changed files to review.', failed);
     return;
   }
 
@@ -409,8 +411,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
-    await applyCarriedGate();
-    await postNeutralCheckRun('Nothing to review after filtering.');
+    const failed = await applyCarriedGate();
+    await postNeutralCheckRun('Nothing to review after filtering.', failed);
     return;
   }
 
@@ -461,8 +463,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
         setNeutralOutputs();
-        await applyCarriedGate();
-        await postNeutralCheckRun('No new commits since the last review.');
+        const failed = await applyCarriedGate();
+        await postNeutralCheckRun('No new commits since the last review.', failed);
         return;
       }
 
@@ -538,7 +540,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
           setNeutralOutputs();
-          await applyCarriedGate();
+          const failed = await applyCarriedGate();
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
               octokit,
@@ -547,7 +549,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
               MARKER_SUMMARY,
             );
           }
-          await postNeutralCheckRun('No reviewed files changed since the last review.');
+          await postNeutralCheckRun('No reviewed files changed since the last review.', failed);
           return;
         }
         incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -885,17 +887,18 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
         message: clipBytes(body || title, 65536),
       };
     });
-    const conclusion: 'success' | 'failure' | 'neutral' =
-      budgetExhausted || config.failOn === 'none'
+    const gateFailed = gateOutcome(gateCandidates).failed;
+    const conclusion: 'success' | 'failure' | 'neutral' = gateFailed
+      ? 'failure'
+      : budgetExhausted || config.failOn === 'none'
         ? 'neutral'
-        : gateOutcome(gateCandidates).failed
-          ? 'failure'
-          : 'success';
-    // Name unanchored findings so a failure with no annotation is still explained.
+        : 'success';
+    // Name unanchored and carried findings so a failure with no annotation is still explained.
     const checkSummary = (() => {
       let text = sanitizeModelText(summary);
-      if (allUnanchored.length > 0) {
-        const items = allUnanchored.map(
+      const extra = [...allUnanchored, ...carriedFindings];
+      if (extra.length > 0) {
+        const items = extra.map(
           (finding) =>
             `- **\`${finding.severity}\`** ${sanitizeModelText(finding.title)} - \`${sanitizeModelText(finding.path)}\` (line ${finding.line})`,
         );
