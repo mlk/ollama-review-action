@@ -5,6 +5,7 @@ import { Config, loadConfig } from './config';
 import { chunkDiffs, oversizedDiffPaths, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
+  CheckAnnotation,
   compareCommitsSince,
   createCheckRun,
   fetchCarriedInlineFindings,
@@ -247,8 +248,10 @@ function serializeFindingsJson(
 /** Truncates text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
 function clipBytes(text: string, maxBytes: number): string {
   let result = '';
+  let bytes = 0;
   for (const char of text) {
-    if (Buffer.byteLength(result + char, 'utf8') > maxBytes) {
+    bytes += Buffer.byteLength(char, 'utf8');
+    if (bytes > maxBytes) {
       break;
     }
     result += char;
@@ -348,7 +351,11 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
 
   // Early-exit paths post a neutral check run so a required `ollama-review`
   // status check is satisfied rather than left pending forever.
-  const postNeutralCheckRun = async (summary: string): Promise<void> => {
+  const postCheckRun = async (
+    summary: string,
+    annotations: CheckAnnotation[],
+    conclusion: 'success' | 'failure' | 'neutral',
+  ): Promise<void> => {
     if (config.output !== 'comments' && config.postReview) {
       try {
         await createCheckRun(
@@ -356,15 +363,23 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
           pullRequest.headSha,
           'ollama-review',
           'Ollama Review',
-          summary,
-          [],
-          'neutral',
+          clipBytes(summary, 65536),
+          annotations,
+          conclusion,
         );
       } catch (error) {
-        deps.warning(`Failed to create the check run: ${(error as Error).message}`);
+        const message = `Failed to create the check run: ${(error as Error).message}`;
+        if (config.output === 'check') {
+          deps.setFailed(message);
+        } else {
+          deps.warning(message);
+        }
       }
     }
   };
+
+  const postNeutralCheckRun = (summary: string): Promise<void> =>
+    postCheckRun(summary, [], 'neutral');
 
   if (pullRequest.draft && !config.reviewDrafts) {
     deps.info(
@@ -888,24 +903,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {  const conf
       }
       return text;
     })();
-    try {
-      await createCheckRun(
-        octokit,
-        pullRequest.headSha,
-        'ollama-review',
-        'Ollama Review',
-        checkSummary,
-        checkAnnotations,
-        conclusion,
-      );
-    } catch (error) {
-      const message = `Failed to create the check run: ${(error as Error).message}`;
-      if (config.output === 'check') {
-        deps.setFailed(message);
-      } else {
-        deps.warning(message);
-      }
-    }
+    await postCheckRun(checkSummary, checkAnnotations, conclusion);
   }
 
   try {

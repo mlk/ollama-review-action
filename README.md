@@ -50,6 +50,8 @@ jobs:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
+<!-- pins PR: uncomment checks: write and add an output: check example once the pin includes the output input -->
+
 There is deliberately no `actions/checkout` step: the action reads the diff through the GitHub API and never touches the working tree, so checking out the repository would download it for nothing on every push. Add a checkout only if you extend the action to read files from the repository.
 
 The details in that snippet are worth keeping:
@@ -185,7 +187,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no new entries, but their earlier inline comments are carried; on reviewed files a run re-matches earlier comments (kept if the finding still reproduces, else resolved or replied to). Strict gates should check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request

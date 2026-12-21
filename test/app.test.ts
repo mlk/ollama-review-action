@@ -3459,6 +3459,35 @@ describe('run', () => {
       assert.ok(logs.some((line) => /not changed/i.test(line)));
     });
 
+    it('posts a neutral check run on the no-reviewed-files-changed no-op with output=both', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [] },
+      };
+
+      await run(deps(recorded, { loadConfig: () => config({ output: 'both' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+      assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+    });
+
+    it('posts a neutral check run on the unchanged-head no-op with output=both', async () => {
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase} -->\n## Ollama review\n`,
+          },
+        ],
+      };
+
+      await run(deps(recorded, { loadConfig: () => config({ output: 'both' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+    });
+
     it('emits persisted unanchored findings on a no-op while still applying the fail gate', async () => {
       const persistedUnanchored = {
         path: 'src/payments/out-of-diff.ts',

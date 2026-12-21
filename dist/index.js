@@ -36118,8 +36118,10 @@ function serializeFindingsJson(findings, warn) {
 /** Truncates text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
 function clipBytes(text, maxBytes) {
     let result = '';
+    let bytes = 0;
     for (const char of text) {
-        if (Buffer.byteLength(result + char, 'utf8') > maxBytes) {
+        bytes += Buffer.byteLength(char, 'utf8');
+        if (bytes > maxBytes) {
             break;
         }
         result += char;
@@ -36185,16 +36187,23 @@ async function run(deps = exports.defaultDeps) {
     };
     // Early-exit paths post a neutral check run so a required `ollama-review`
     // status check is satisfied rather than left pending forever.
-    const postNeutralCheckRun = async (summary) => {
+    const postCheckRun = async (summary, annotations, conclusion) => {
         if (config.output !== 'comments' && config.postReview) {
             try {
-                await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', summary, [], 'neutral');
+                await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', clipBytes(summary, 65536), annotations, conclusion);
             }
             catch (error) {
-                deps.warning(`Failed to create the check run: ${error.message}`);
+                const message = `Failed to create the check run: ${error.message}`;
+                if (config.output === 'check') {
+                    deps.setFailed(message);
+                }
+                else {
+                    deps.warning(message);
+                }
             }
         }
     };
+    const postNeutralCheckRun = (summary) => postCheckRun(summary, [], 'neutral');
     if (pullRequest.draft && !config.reviewDrafts) {
         deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
         setNeutralOutputs();
@@ -36574,18 +36583,7 @@ async function run(deps = exports.defaultDeps) {
             }
             return text;
         })();
-        try {
-            await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', checkSummary, checkAnnotations, conclusion);
-        }
-        catch (error) {
-            const message = `Failed to create the check run: ${error.message}`;
-            if (config.output === 'check') {
-                deps.setFailed(message);
-            }
-            else {
-                deps.warning(message);
-            }
-        }
+        await postCheckRun(checkSummary, checkAnnotations, conclusion);
     }
     try {
         await deps.writeSummary(body);
