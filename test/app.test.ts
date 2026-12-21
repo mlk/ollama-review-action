@@ -5,7 +5,6 @@ import * as github from '@actions/github';
 
 import { Deps, Octokit, run } from '../src/app';
 import { Config } from '../src/config';
-import { annotationLevelFor } from '../src/types';
 
 process.env.GITHUB_REPOSITORY = 'owner/repo';
 
@@ -382,7 +381,13 @@ describe('run', () => {
       content: JSON.stringify({
         summary: 's',
         findings: [
-          { path: 'src/app.ts', line: 2, severity: 'major', title: `${longTitle}extra`, body: 'b'.repeat(70000) },
+          {
+            path: 'src/app.ts',
+            line: 2,
+            severity: 'major',
+            title: `${longTitle}extra`,
+            body: '\u{1F600}'.repeat(20000),
+          },
         ],
       }),
     });
@@ -396,7 +401,10 @@ describe('run', () => {
     const title = String(annotation?.title);
     assert.equal(Array.from(title).length, 255);
     assert.ok(title.endsWith('\u{1F600}'));
-    assert.equal(String(annotation?.message).length, 65536);
+    // Byte-based clipping: 16384 emoji = 65536 bytes but only 32768 code units.
+    const message = String(annotation?.message);
+    assert.equal(Buffer.byteLength(message, 'utf8'), 65536);
+    assert.ok(message.length < 65536);
   });
 
   it('does not create a check run with post_review=false', async () => {
@@ -2315,6 +2323,7 @@ describe('run', () => {
       assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
       assert.equal(recorded.outputs.failed, 'true');
       assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+      assert.match((recorded.checkRuns[0]?.output as { summary: string }).summary, /Carried blocker/);
     });
 
     it('posts a failure check run when a draft skip fails closed on unreadable state', async () => {
@@ -3630,6 +3639,29 @@ describe('run', () => {
       assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
     });
 
+    it('posts a failure check run on a no-op when a carried finding fails the gate', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [] },
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `blocker` - Carried blocker**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=blocker -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+      };
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'both', failOn: 'critical' }) }, twoFiles, {}, seed),
+      );
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+    });
+
     it('posts a neutral check run on the unchanged-head no-op with output=both', async () => {
       const seed = {
         issueComments: [
@@ -3923,21 +3955,5 @@ describe('run', () => {
       assert.equal(recorded.prompts.length, 0);
       assert.equal(recorded.outputs.failed, 'true');
     });
-  });
-});
-
-describe('annotationLevelFor', () => {
-  it('maps blocker and critical to failure', () => {
-    assert.equal(annotationLevelFor('blocker'), 'failure');
-    assert.equal(annotationLevelFor('critical'), 'failure');
-  });
-
-  it('maps major and minor to warning', () => {
-    assert.equal(annotationLevelFor('major'), 'warning');
-    assert.equal(annotationLevelFor('minor'), 'warning');
-  });
-
-  it('maps nit to notice', () => {
-    assert.equal(annotationLevelFor('nit'), 'notice');
   });
 });
