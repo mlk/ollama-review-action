@@ -3,7 +3,7 @@ import { context, getOctokit } from '@actions/github';
 
 import { buildFileDiff } from './diff';
 import { parseInlineFinding, parseSummaryMarker, SummaryMarker } from './render';
-import { FileDiff, Finding, PullRequestContext, RepoContextFile } from './types';
+import { AnnotationLevel, FileDiff, Finding, PullRequestContext, RepoContextFile } from './types';
 
 export interface ReviewComment {
   path: string;
@@ -846,7 +846,7 @@ export interface CheckAnnotation {
   path: string;
   start_line: number;
   end_line: number;
-  annotation_level: 'notice' | 'warning' | 'failure';
+  annotation_level: AnnotationLevel;
   title: string;
   message: string;
 }
@@ -866,7 +866,7 @@ export async function createCheckRun(
   summary: string,
   annotations: CheckAnnotation[],
   conclusion: 'success' | 'failure' | 'neutral',
-): Promise<number> {
+): Promise<void> {
   const { owner, repo } = ownerRepo();
 
   const { data } = await octokit.rest.checks.create({
@@ -899,6 +899,4 @@ export async function createCheckRun(
       },
     });
   }
-
-  return data.id;
 }

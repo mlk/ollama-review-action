@@ -37521,7 +37521,6 @@ async function createCheckRun(octokit, headSha, title, summary, annotations, con
             },
         });
     }
-    return data.id;
 }
 
 

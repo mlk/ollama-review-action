@@ -1352,7 +1352,7 @@ describe('createCheckRun', () => {
     const updated: unknown[] = [];
     const annotations = Array.from({ length: 3 }, (_, index) => annotation(index));
 
-    const id = await createCheckRun(
+    await createCheckRun(
       octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
       'sha123',
       'Ollama Review',
@@ -1361,7 +1361,6 @@ describe('createCheckRun', () => {
       'success',
     );
 
-    assert.equal(id, 42);
     assert.equal(created.length, 1);
     assert.equal(updated.length, 0);
 
