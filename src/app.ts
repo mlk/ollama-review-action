@@ -5,7 +5,9 @@ import { Config, loadConfig } from './config';
 import { chunkDiffs, oversizedDiffPaths, renderDiff, truncate } from './diff';
 import {
   anchorFindings,
+  CheckAnnotation,
   compareCommitsSince,
+  createCheckRun,
   fetchCarriedInlineFindings,
   fetchChangedFiles,
   fetchContextFiles,
@@ -20,7 +22,7 @@ import { parseKeptIndices, parseReview } from './parse';
 import { buildUserPrompt, buildVerifyPrompt, systemPromptFor, VERIFY_SYSTEM_PROMPT } from './prompt';
 import { MARKER_INLINE, MARKER_SUMMARY, prepareUnanchoredFindings, renderFindingBody, renderSummaryBody, replaceSummaryMarkerMergeBase, sanitizeModelText, unlistedSkippedCount } from './render';
 import { selectFilesWithReasons } from './select';
-import { Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
+import { annotationLevelFor, Finding, meetsThreshold, SEVERITIES, Severity, SkippedFile, SkipReason, TokenUsage } from './types';
 
 export type Octokit = ReturnType<typeof getOctokit>;
 
@@ -243,14 +245,47 @@ function serializeFindingsJson(
   return truncated ? JSON.stringify([truncated]) : '[]';
 }
 
+/** Truncates text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+function clipBytes(text: string, maxBytes: number): string {
+  let result = '';
+  let bytes = 0;
+  for (const char of text) {
+    bytes += Buffer.byteLength(char, 'utf8');
+    if (bytes > maxBytes) {
+      break;
+    }
+    result += char;
+  }
+  return result;
+}
+
+/** Appends an "Other observations" list of findings to a check-run summary. */
+function appendFindings(text: string, findings: Finding[]): string {
+  if (findings.length === 0) {
+    return text;
+  }
+  const items = findings.map(
+    (finding) =>
+      `- **\`${finding.severity}\`** ${sanitizeModelText(finding.title)} - \`${sanitizeModelText(finding.path)}\` (line ${finding.line})`,
+  );
+  return `${text}\n\n### Other observations\n${items.join('\n')}`;
+}
+
 export async function run(deps: Deps = defaultDeps): Promise<void> {
   const config = deps.loadConfig();
   const octokit = deps.getOctokit(config.token);
 
-  const applyFailGate = (candidates: FailCandidate[]): void => {
+  const gateOutcome = (
+    candidates: FailCandidate[],
+  ): { failed: boolean; worst: ReturnType<typeof worstCandidate> } => {
     const worst = worstCandidate(candidates);
     const failed =
       worst !== undefined && config.failOn !== 'none' && meetsThreshold(worst.severity, config.failOn);
+    return { failed, worst };
+  };
+
+  const applyFailGate = (candidates: FailCandidate[]): boolean => {
+    const { failed, worst } = gateOutcome(candidates);
     deps.setOutput('failed', failed ? 'true' : 'false');
     if (failed && worst) {
       deps.setFailed(
@@ -259,6 +294,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
         )}.`,
       );
     }
+    return failed;
   };
 
   const setNeutralOutputs = (): void => {
@@ -287,14 +323,14 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     }
   };
 
-  const applyCarriedGate = async (): Promise<void> => {
+  const applyCarriedGate = async (): Promise<{ failed: boolean; findings: Finding[] }> => {
     await loadPrevious();
     if (previousError && config.failOn !== 'none') {
       deps.setOutput('failed', 'true');
       deps.setFailed(
         `Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`,
       );
-      return;
+      return { failed: true, findings: [] };
     }
     if (previousError) {
       deps.info(
@@ -306,10 +342,11 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
       pullRequest.number,
       MARKER_INLINE,
     );
+    const unanchoredFindings = previous?.unanchoredFindings ?? [];
     deps.setOutput(
       'findings_json',
       serializeFindingsJson(
-        [...(previous?.unanchoredFindings ?? []), ...carriedFindings],
+        [...unanchoredFindings, ...carriedFindings],
         (message) => deps.warning(message),
       ),
     );
@@ -324,8 +361,45 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             'unanchored',
           )
         : [];
-    applyFailGate([...carried, ...unanchoredCandidates]);
+    const failed = applyFailGate([...carried, ...unanchoredCandidates]);
+    return { failed, findings: [...carriedFindings, ...unanchoredFindings] };
   };
+
+  // Early-exit paths post a check run so a required `ollama-review` status
+  // check is satisfied rather than left pending forever.
+  const postCheckRun = async (
+    summary: string,
+    annotations: CheckAnnotation[],
+    conclusion: 'success' | 'failure' | 'neutral',
+  ): Promise<void> => {
+    if (config.output !== 'comments' && config.postReview) {
+      try {
+        await createCheckRun(
+          octokit,
+          pullRequest.headSha,
+          'ollama-review',
+          'Ollama Review',
+          clipBytes(summary, 65536),
+          annotations,
+          conclusion,
+        );
+      } catch (error) {
+        const message = `Failed to create the check run: ${(error as Error).message}`;
+        if (config.output === 'check') {
+          deps.setFailed(message);
+        } else {
+          deps.warning(message);
+        }
+      }
+    }
+  };
+
+  const postEarlyExitCheckRun = (
+    summary: string,
+    failed: boolean,
+    findings: Finding[],
+  ): Promise<void> =>
+    postCheckRun(appendFindings(summary, findings), [], failed ? 'failure' : 'neutral');
 
   if (pullRequest.draft && !config.reviewDrafts) {
     deps.info(
@@ -333,7 +407,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     );
     setNeutralOutputs();
     deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-    await applyCarriedGate();
+    const outcome = await applyCarriedGate();
+    await postEarlyExitCheckRun('Skipped: pull request is a draft (review_drafts is false).', outcome.failed, outcome.findings);
     return;
   }
 
@@ -343,7 +418,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   if (files.length === 0) {
     deps.info('No changed files to review.');
     setNeutralOutputs();
-    await applyCarriedGate();
+    const outcome = await applyCarriedGate();
+    await postEarlyExitCheckRun('No changed files to review.', outcome.failed, outcome.findings);
     return;
   }
 
@@ -353,7 +429,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   if (selected.length === 0) {
     deps.info('Nothing to review after filtering.');
     setNeutralOutputs();
-    await applyCarriedGate();
+    const outcome = await applyCarriedGate();
+    await postEarlyExitCheckRun('Nothing to review after filtering.', outcome.failed, outcome.findings);
     return;
   }
 
@@ -373,7 +450,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     mergeBaseError = (error as Error).message;
   }
 
-  if (config.incremental) {
+  // Check-only output has no inline comments to carry findings from, so it
+  // must always review the full diff rather than narrow incrementally.
+  if (config.incremental && config.output !== 'check') {
     await loadPrevious();
     if (previousError) {
       throw previousError;
@@ -402,7 +481,8 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
           `The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`,
         );
         setNeutralOutputs();
-        await applyCarriedGate();
+        const outcome = await applyCarriedGate();
+        await postEarlyExitCheckRun('No new commits since the last review.', outcome.failed, outcome.findings);
         return;
       }
 
@@ -478,7 +558,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
             `No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`,
           );
           setNeutralOutputs();
-          await applyCarriedGate();
+          const outcome = await applyCarriedGate();
           if (mergeBaseMoved && config.postReview) {
             await upsertSummaryComment(
               octokit,
@@ -487,6 +567,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
               MARKER_SUMMARY,
             );
           }
+          await postEarlyExitCheckRun('No reviewed files changed since the last review.', outcome.failed, outcome.findings);
           return;
         }
         incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -737,7 +818,9 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
   let carriedFindings: Finding[] = [];
   let resolvedCount = 0;
   let repliedCount = 0;
-  if (config.postReview) {
+  // Post inline comments only when the output mode asks for them; a check-only
+  // run still reads carried findings from the existing comments for the gate.
+  if (config.postReview && config.output !== 'check') {
     const result = await replaceInlineComments(
       octokit,
       pullRequest.number,
@@ -761,6 +844,20 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     );
   }
 
+  const gateCandidates: FailCandidate[] = [
+    ...failCandidates(
+      anchored.map((finding) => finding.severity),
+      'anchored',
+    ),
+    ...(config.failOnUnanchored
+      ? failCandidates(
+          allUnanchored.map((finding) => finding.severity),
+          'unanchored',
+        )
+      : []),
+    ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
+  ];
+
   const body = renderSummaryBody(
     config.model,
     summary,
@@ -768,7 +865,7 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     allUnanchored,
     sawUsage ? totalUsage : undefined,
     {
-      ...(budgetExhausted
+      ...(budgetExhausted || config.output === 'check'
         ? {}
         : {
             headSha: pullRequest.headSha || undefined,
@@ -794,6 +891,35 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     deps.info(body);
   }
 
+  if (config.output !== 'comments' && config.postReview) {
+    const checkAnnotations = anchored.map((finding) => {
+      const title = Array.from(sanitizeModelText(finding.title)).slice(0, 255).join('');
+      const body = sanitizeModelText(finding.body);
+      return {
+        path: finding.path,
+        start_line: finding.line,
+        // Single line only: multi-line annotation ranges have been rejected in
+        // some Checks API versions, and a single line is safe everywhere.
+        end_line: finding.line,
+        annotation_level: annotationLevelFor(finding.severity),
+        title,
+        message: clipBytes(body || title, 65536),
+      };
+    });
+    const gateFailed = gateOutcome(gateCandidates).failed;
+    const conclusion: 'success' | 'failure' | 'neutral' = gateFailed
+      ? 'failure'
+      : budgetExhausted || config.failOn === 'none'
+        ? 'neutral'
+        : 'success';
+    // Name unanchored and carried findings so a failure with no annotation is still explained.
+    const checkSummary = appendFindings(sanitizeModelText(summary), [
+      ...allUnanchored,
+      ...carriedFindings,
+    ]);
+    await postCheckRun(checkSummary, checkAnnotations, conclusion);
+  }
+
   try {
     await deps.writeSummary(body);
   } catch (error) {
@@ -812,17 +938,5 @@ export async function run(deps: Deps = defaultDeps): Promise<void> {
     ),
   );
 
-  applyFailGate([
-    ...failCandidates(
-      anchored.map((finding) => finding.severity),
-      'anchored',
-    ),
-    ...(config.failOnUnanchored
-      ? failCandidates(
-          allUnanchored.map((finding) => finding.severity),
-          'unanchored',
-        )
-      : []),
-    ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
-  ]);
+  applyFailGate(gateCandidates);
 }

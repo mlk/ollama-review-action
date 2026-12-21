@@ -11,6 +11,23 @@ export function meetsThreshold(severity: Severity, threshold: Severity): boolean
   return SEVERITIES.indexOf(severity) >= SEVERITIES.indexOf(threshold);
 }
 
+/** Where findings are posted: inline comments, a check run, or both. */
+export type OutputMode = 'comments' | 'check' | 'both';
+
+/** The GitHub check-run annotation level. */
+export type AnnotationLevel = 'notice' | 'warning' | 'failure';
+
+/** Maps a finding severity onto the check-run annotation level. */
+export function annotationLevelFor(severity: Severity): AnnotationLevel {
+  if (severity === 'blocker' || severity === 'critical') {
+    return 'failure';
+  }
+  if (severity === 'major' || severity === 'minor') {
+    return 'warning';
+  }
+  return 'notice';
+}
+
 export interface Finding {
   /** Repository-relative path of the file the finding applies to. */
   path: string;

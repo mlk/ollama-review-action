@@ -25,6 +25,7 @@ interface Recorded {
   compareCalls: string[];
   replies: Array<Record<string, unknown>>;
   graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }>;
+  checkRuns: Array<Record<string, unknown>>;
 }
 
 interface Seed {
@@ -40,6 +41,8 @@ interface Seed {
     | Error;
   /** Maps review-comment database IDs to review-thread node IDs for resolution. */
   threadIds?: Record<number, string>;
+  /** When set, the check-run create call throws this error. */
+  checkRunError?: Error;
 }
 
 let recorded: Recorded;
@@ -59,6 +62,7 @@ function emptyRecorded(): Recorded {
     compareCalls: [],
     replies: [],
     graphqlCalls: [],
+    checkRuns: [],
   };
 }
 
@@ -84,6 +88,7 @@ function config(overrides: Partial<Config> = {}): Config {
     incremental: true,
     reviewDrafts: false,
     verify: false,
+    output: 'comments',
     ...overrides,
   };
 }
@@ -163,6 +168,16 @@ function makeOctokit(
       },
       users: {
         getAuthenticated: async () => ({ data: { login: 'bot' } }),
+      },
+      checks: {
+        create: async (params: Record<string, unknown>) => {
+          if (seed.checkRunError) {
+            throw seed.checkRunError;
+          }
+          state.checkRuns.push(params);
+          return { data: { id: 200 } };
+        },
+        update: async () => ({ data: { id: 200 } }),
       },
       repos: {
         getContent,
@@ -304,6 +319,291 @@ describe('run', () => {
     assert.equal(inline[0]?.commit_id, 'sha123');
   });
 
+  it('does not create a check run by default', async () => {
+    await run(deps(recorded, {}, oneFile));
+
+    assert.equal(recorded.checkRuns.length, 0);
+  });
+
+  it('creates a check run instead of inline comments with output=check', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    const checkRun = recorded.checkRuns[0];
+    assert.equal(checkRun?.name, 'ollama-review');
+    assert.equal(checkRun?.head_sha, 'sha123');
+    assert.equal(checkRun?.status, 'completed');
+    assert.equal(checkRun?.conclusion, 'neutral');
+
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 0);
+    const summary = recorded.created.find((call) => 'issue_number' in call);
+    assert.ok(summary, 'expected a summary comment even with output=check');
+  });
+
+  it('posts both inline comments and a check run with output=both', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'both' }) }, oneFile));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 1);
+  });
+
+  it('derives the check-run conclusion from fail_on', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', failOn: 'major' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+  });
+
+  it('builds annotations with path, lines and a severity-derived level', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
+
+    const output = recorded.checkRuns[0]?.output as {
+      title: string;
+      summary: string;
+      annotations: Array<Record<string, unknown>>;
+    };
+    assert.ok(output.title, 'Checks API requires output.title');
+    assert.ok(output.summary);
+    assert.equal(output.annotations.length, 1);
+    const annotation = output.annotations[0];
+    assert.equal(annotation?.path, 'src/app.ts');
+    assert.equal(annotation?.start_line, 2);
+    assert.equal(annotation?.end_line, 2);
+    assert.equal(annotation?.annotation_level, 'warning');
+    assert.equal(annotation?.title, 'Something is wrong');
+    assert.equal(annotation?.message, 'Here is why.');
+  });
+
+  it('bounds the check-run summary to the Checks API cap', async () => {
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({ summary: 'x'.repeat(70000), findings: [] }),
+    });
+
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }), chat }, oneFile));
+
+    const output = recorded.checkRuns[0]?.output as { summary: string };
+    assert.ok(Buffer.byteLength(output.summary, 'utf8') <= 65536);
+  });
+
+  it('clips annotation titles and messages to the Checks API caps', async () => {
+    const longTitle = 'a'.repeat(254) + '\u{1F600}';
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [
+          {
+            path: 'src/app.ts',
+            line: 2,
+            severity: 'major',
+            title: `${longTitle}extra`,
+            body: '\u{1F600}'.repeat(20000),
+          },
+        ],
+      }),
+    });
+
+    await run(
+      deps(recorded, { loadConfig: () => config({ output: 'check' }), chat }, oneFile),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { annotations: Array<Record<string, unknown>> };
+    const annotation = output.annotations[0];
+    const title = String(annotation?.title);
+    assert.equal(Array.from(title).length, 255);
+    assert.ok(title.endsWith('\u{1F600}'));
+    // Byte-based clipping: 16384 emoji = 65536 bytes but only 32768 code units.
+    const message = String(annotation?.message);
+    assert.equal(Buffer.byteLength(message, 'utf8'), 65536);
+    assert.ok(message.length < 65536);
+  });
+
+  it('does not create a check run with post_review=false', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', postReview: false }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.checkRuns.length, 0);
+  });
+
+  it('fails the job when the check run creation fails with output=check', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check' }) },
+        oneFile,
+        {},
+        { checkRunError: new Error('403 Forbidden') },
+      ),
+    );
+
+    assert.ok(
+      recorded.failures.some((failure) => /Failed to create the check run: 403 Forbidden/.test(failure)),
+    );
+    assert.equal(recorded.outputs.failed, 'false');
+  });
+
+  it('warns and continues when the check run creation fails with output=both', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'both' }) },
+        oneFile,
+        {},
+        { checkRunError: new Error('403 Forbidden') },
+      ),
+    );
+
+    assert.ok(
+      recorded.warnings.some((warning) => /Failed to create the check run: 403 Forbidden/.test(warning)),
+    );
+    assert.equal(recorded.failures.length, 0);
+    const inline = recorded.created.filter((call) => 'path' in call);
+    assert.equal(inline.length, 1);
+    assert.ok(recorded.created.some((call) => 'issue_number' in call), 'summary comment still posted');
+  });
+
+  it('concludes a budget-exhausted check run as neutral', async () => {
+    const files = Array.from({ length: 3 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+    }));
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [{ path: 'file-0.ts', line: 2, severity: 'major', title: 'T', body: 'B' }],
+      }),
+      usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+    });
+
+    await run(
+      deps(
+        recorded,
+        {
+          loadConfig: () =>
+            config({ output: 'check', maxDiffChars: 100, maxTotalTokens: 1500, failOn: 'critical' }),
+          chat,
+        },
+        files,
+      ),
+    );
+
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+  });
+
+  it('concludes failure when the gate trips even with the budget exhausted', async () => {
+    const files = Array.from({ length: 3 }, (_, index) => ({
+      filename: `file-${index}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1 +1 @@\n+${'x'.repeat(300)}`,
+    }));
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [{ path: 'file-0.ts', line: 2, severity: 'critical', title: 'T', body: 'B' }],
+      }),
+      usage: { promptTokens: 600, completionTokens: 400, totalTokens: 1000 },
+    });
+
+    await run(
+      deps(
+        recorded,
+        {
+          loadConfig: () =>
+            config({ output: 'check', maxDiffChars: 100, maxTotalTokens: 1500, failOn: 'critical' }),
+          chat,
+        },
+        files,
+      ),
+    );
+
+    assert.equal(recorded.outputs.budget_exhausted, 'true');
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+  });
+
+  it('concludes a passing check run as success when fail_on is set', async () => {
+    await run(
+      deps(
+        recorded,
+        { loadConfig: () => config({ output: 'check', failOn: 'critical' }) },
+        oneFile,
+      ),
+    );
+
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'success');
+  });
+
+  it('lists unanchored findings in the summary but not as annotations', async () => {
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({
+        summary: 's',
+        findings: [{ path: 'src/app.ts', line: 99, severity: 'critical', title: 'Loose end', body: 'No line.' }],
+      }),
+    });
+
+    await run(
+      deps(recorded, { loadConfig: () => config({ output: 'check', failOn: 'critical' }), chat }, oneFile),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { annotations: unknown[]; summary: string };
+    assert.equal(output.annotations.length, 0);
+    assert.match(output.summary, /Loose end/);
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+  });
+
+  it('posts a neutral check run when there are no changed files', async () => {
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, []));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+    assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+  });
+
+  it('posts a neutral check run when nothing is reviewable', async () => {
+    const deletedFile = [{ filename: 'src/gone.ts', status: 'removed', additions: 0, deletions: 1 }];
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, deletedFile));
+
+    assert.equal(recorded.checkRuns.length, 1);
+    assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+  });
+
+  it('sanitises the check-run summary', async () => {
+    await run(
+      deps(
+        recorded,
+        {
+          loadConfig: () => config({ output: 'check' }),
+          chat: async () => ({
+            content: JSON.stringify({
+              summary: 'Fine <!-- ollama-review-action:inline -->',
+              findings: [{ path: 'src/app.ts', line: 2, severity: 'major', title: 'T', body: 'B' }],
+            }),
+          }),
+        },
+        oneFile,
+      ),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { summary: string };
+    assert.doesNotMatch(output.summary, /ollama-review-action/);
+  });
+
   it('includes the token usage in the summary comment', async () => {
     await run(deps(recorded, {}, oneFile));
 
@@ -403,6 +703,22 @@ describe('run', () => {
     ]);
     const summary = recorded.created.find((call) => 'issue_number' in call);
     assert.match(String(summary?.body), /1 finding\./);
+  });
+
+  it('emits check-run annotations only for findings the verify pass kept', async () => {
+    const fake = verifyChat({ reviewFindings: [keepFinding, dropFinding], kept: [1] });
+
+    await run(
+      deps(
+        recorded,
+        { chat: fake.chat, loadConfig: () => config({ verify: true, output: 'check' }) },
+        oneFile,
+      ),
+    );
+
+    const output = recorded.checkRuns[0]?.output as { annotations: Array<Record<string, unknown>> };
+    assert.equal(output.annotations.length, 1);
+    assert.equal(output.annotations[0]?.title, 'Real issue');
   });
 
   it('keeps original findings and warns when the verify call fails', async () => {
@@ -1986,6 +2302,74 @@ describe('run', () => {
       });
     });
 
+    it('posts a neutral check run on a draft skip with output=check', async () => {
+      setDraft(true);
+
+      await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+      assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+    });
+
+    it('does not create a check run on a draft skip with post_review=false', async () => {
+      setDraft(true);
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'check', postReview: false }) }, oneFile),
+      );
+
+      assert.equal(recorded.checkRuns.length, 0);
+    });
+
+    it('posts a failure check run on a draft skip when a carried finding fails the gate', async () => {
+      setDraft(true);
+      const seed = {
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `blocker` - Carried blocker**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=blocker -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+      };
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ output: 'check', failOn: 'critical' }) },
+          oneFile,
+          {},
+          seed,
+        ),
+      );
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+      assert.equal(recorded.outputs.failed, 'true');
+      assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+      assert.match((recorded.checkRuns[0]?.output as { summary: string }).summary, /Carried blocker/);
+    });
+
+    it('posts a failure check run when a draft skip fails closed on unreadable state', async () => {
+      setDraft(true);
+
+      await run(
+        deps(
+          recorded,
+          { loadConfig: () => config({ output: 'check', failOn: 'critical' }) },
+          oneFile,
+          {},
+          { issueCommentsError: new Error('boom') },
+        ),
+      );
+
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+      assert.equal(recorded.outputs.failed, 'true');
+    });
+
     it('re-evaluates the gate and re-emits carried findings on a draft skip', async () => {
       setDraft(true);
       const unanchored = {
@@ -2144,6 +2528,36 @@ describe('run', () => {
       assert.ok(summary, 'expected the summary comment to be updated in place');
       assert.match(String(summary?.body), /Incremental review/);
       assert.match(String(summary?.body), /:sha=sha123/);
+    });
+
+    it('does a full review with output=check even after a previous review', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'check' }) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+    });
+
+    it('does a full review with output=check even when nothing changed', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [] },
+      };
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'check' }) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
     });
 
     it('excludes a resolved stale finding from outputs and the gate', async () => {
@@ -3252,6 +3666,58 @@ describe('run', () => {
         failed: 'false',
       });
       assert.ok(logs.some((line) => /not changed/i.test(line)));
+    });
+
+    it('posts a neutral check run on the no-reviewed-files-changed no-op with output=both', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [] },
+      };
+
+      await run(deps(recorded, { loadConfig: () => config({ output: 'both' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
+      assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
+    });
+
+    it('posts a failure check run on a no-op when a carried finding fails the gate', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [] },
+        reviewComments: [
+          {
+            id: 77,
+            body: '**\u{1F534} `blocker` - Carried blocker**\n\nStill applies.\n\n<sub>Model-generated finding - verify against the diff before acting.</sub>\n\n<!-- ollama-review-action:inline severity=blocker -->',
+            path: 'src/other.ts',
+            line: 4,
+            user: { login: 'bot' },
+          },
+        ],
+      };
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'both', failOn: 'critical' }) }, twoFiles, {}, seed),
+      );
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'failure');
+    });
+
+    it('posts a neutral check run on the unchanged-head no-op with output=both', async () => {
+      const seed = {
+        issueComments: [
+          {
+            ...previousSummary,
+            body: `<!-- ollama-review-action:summary:model=glm-5.3:sha=sha123:merge-base=${previousMergeBase} -->\n## Ollama review\n`,
+          },
+        ],
+      };
+
+      await run(deps(recorded, { loadConfig: () => config({ output: 'both' }) }, twoFiles, {}, seed));
+
+      assert.equal(recorded.checkRuns.length, 1);
+      assert.equal(recorded.checkRuns[0]?.conclusion, 'neutral');
     });
 
     it('emits persisted unanchored findings on a no-op while still applying the fail gate', async () => {

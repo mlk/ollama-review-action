@@ -29,6 +29,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  # checks: write  # add for output: check/both
 
 concurrency:
   group: ollama-review-${{ github.event.pull_request.number }}
@@ -49,13 +50,15 @@ jobs:
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
 ```
 
+<!-- pins PR: uncomment checks: write and add an output: check example once the pin includes the output input -->
+
 There is deliberately no `actions/checkout` step: the action reads the diff through the GitHub API and never touches the working tree, so checking out the repository would download it for nothing on every push. Add a checkout only if you extend the action to read files from the repository.
 
 The details in that snippet are worth keeping:
 
 | Line | Why |
 | --- | --- |
-| `permissions` | The action only needs to read the repo and write to the pull request. Anything broader is a risk if the action is ever compromised. |
+| `permissions` | The action needs `contents: read`, `pull-requests: write`, and `checks: write` for `output: check`/`both`. Anything broader is a risk if the action is ever compromised. |
 | `if` | Skips pull requests from forks (secrets are withheld there, so the action would fail with no API key) and drafts. The action skips drafts itself via `review_drafts` (default `false`); the condition is kept regardless because it avoids starting a runner on every push to a draft - see `review_drafts` under Inputs. See [Pull requests from forks](#pull-requests-from-forks) to review fork PRs too. |
 | `concurrency` | `synchronize` fires on every push. Without a group, rapid pushes start overlapping runs that post reviews on top of each other. `cancel-in-progress` keeps only the newest one. |
 | `timeout-minutes` | The runner default is 6 hours. A stuck model call should fail in minutes, not hold a runner. |
@@ -89,7 +92,7 @@ jobs:
     if: github.event.pull_request.draft == false
 ```
 
-The action never checks out or executes PR code; it only reads the diff via the API. `pull_request_target` still runs with base-repository secrets, so protect it like any workflow holding your API key. The `draft == false` guard avoids starting a runner with those secrets on draft pushes; see `review_drafts` under Inputs. Keep `ready_for_review` in `types` so a draft marked ready triggers a review (see Blocking a pull request).
+The action never checks out or executes PR code; it only reads the diff via the API. `pull_request_target` still runs with base-repository secrets, so protect it like any workflow holding your API key. The `draft == false` guard avoids starting a runner with those secrets on draft pushes; see `review_drafts` under Inputs. Keep `ready_for_review` in `types` so a draft marked ready triggers a review (see Blocking a pull request). The `output: check`/`both` check run uses the fork's head SHA and may not associate with the PR as a same-repo push does.
 
 ### Before you trust it with a secret
 
@@ -114,12 +117,13 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `reasoning_effort` | model default | Thinking budget for reasoning models: `low`, `medium`, `high`. |
 | `temperature` | `0.2` | Sampling temperature. |
 | `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on files not processed this run (including skipped files); with `post_review: false`, stale comments on re-reviewed files remain posted but do not count. Threads the action marked 'appears fixed' are excluded. |
-| `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They persist across incremental runs (recorded in the summary comment) until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
+| `fail_on_unanchored` | `true` | Count unanchored findings (findings not attached to a diff line) toward `fail_on`. They persist across incremental runs (recorded in the summary comment) until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
 | `post_review` | `true` | Set to `false` to print the review to the job log without posting it. With `false`, carried inline findings still count toward `findings_json` and `fail_on` but only for files not re-reviewed this run (none on a full review); stale comments on re-reviewed files remain posted but do not count. |
-| `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add no new entries, but their earlier inline comments are carried). |
-| `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at; on failure the original findings are posted with a warning. Verify tokens count toward the usage footer. The summary text comes from the first pass and is not re-checked. |
-| `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline so the next run is a full review (raise the budget if it keeps tripping at the same chunk). |
-| `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early with a log line without spending model calls. A workflow-level `draft == false` condition is redundant for model spend when this is `false`, but still avoids starting a runner on draft pushes; remove it only with setting this to `true`. The `ready_for_review` trigger behaviour is unchanged. |
+| `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; skipped files' earlier inline comments are carried). |
+| `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at; on failure the original findings are posted with a warning. Verify tokens count toward the usage footer. The summary comes from the first pass and is not re-checked. |
+| `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk, usage so far is compared against the budget and remaining chunks are skipped when exhausted. Skipped files are listed under "Not reviewed (budget)" and `budget_exhausted` is set. A budget-exhausted run omits the baseline so the next run is a full review (raise the budget if it keeps tripping). |
+| `output` | `comments` | Where findings go: `comments` (inline comments), `check` (a check run named `ollama-review`), or `both`. Annotations are this run's anchored findings; carried/unanchored go in the summary. Conclusion: `failure` on the gate, else `neutral` when the budget is exhausted or `fail_on` is unset, else `success`; early exits are `failure`/`neutral`. `check`/`both` need `checks: write`; `check` disables incremental but posts the summary. |
+| `review_drafts` | `false` | Set to `true` to review draft pull requests like ready ones. When `false` (default), draft PRs exit early without spending model calls. A workflow-level `draft == false` condition is redundant for model spend when this is `false`, but still avoids starting a runner on draft pushes; remove it only with setting this to `true`. The `ready_for_review` trigger behaviour is unchanged. |
 
 ## The Ollama host and TLS
 
@@ -183,7 +187,7 @@ Give the [Setup](#setup) review step `id: review` and `incremental: false`, then
           '
 ```
 
-`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Skipped files (max_files, exclude_paths, missing patch, budget exhaustion) add no new entries, but their earlier inline comments are carried; on reviewed files a run re-matches earlier comments (kept if the finding still reproduces, else resolved or replied to). Strict gates should check `budget_exhausted`.
+`fail_on`/`failed` is authoritative; `findings_json` omits `verify`-dropped, skipped, and size-bound findings. This example sets `incremental: false` (see tradeoff) so the gate sees a full review's findings except size-bound drops; that review replaces persisted unanchored ones. Default incremental and no-op runs also emit carried findings. Strict gates should check `budget_exhausted`.
 
 
 ## Blocking a pull request
@@ -248,7 +252,7 @@ You can also add one-off instructions with the `prompt` input:
 2. The diff is rendered with explicit line numbers, so the model can point at a specific line instead of guessing.
 3. Diffs larger than `max_diff_chars` are split into chunks and reviewed in separate requests; the findings are merged afterwards.
 4. The model returns JSON (`summary` + `findings`). The action parses it, tolerating markdown fences and reasoning blocks. When `verify: true`, a second temperature-0 pass re-checks the findings against the diff and drops unsupported ones; if that pass fails, the original findings are kept. When `max_total_tokens` is set, each chunk checks accumulated token usage first and skips remaining chunks once the budget is reached.
-5. Each finding is anchored to a line GitHub accepts a comment on. Findings that land on a line outside the diff are either snapped to the nearest valid line or listed in the summary under "Other observations". Files that were skipped (missing patch, excluded by pattern, over `max_files`, zero reviewable lines, or deleted), plus files whose diff alone exceeds `max_diff_chars` and was therefore only partially reviewed, are listed under "Not reviewed" (up to 20 entries, with any overflow noted; the full list is in the job log). If every changed file is skipped, the action exits without posting a review summary and the reasons remain in the job log.
+5. Each finding is anchored to a line GitHub accepts a comment on. Findings outside the diff are snapped to the nearest valid line or listed under "Other observations". Skipped files (missing patch, excluded, over `max_files`, zero reviewable lines, deleted, or over `max_diff_chars`) are listed under "Not reviewed". If every changed file is skipped, the action exits without a summary and the reasons remain in the job log.
 
 Before posting, model output is sanitised: action markers are stripped, external markdown images are neutralised into links (images inside fenced code blocks and single-line code spans are preserved; raw `<img>` tags are removed everywhere outside fenced code blocks), and findings/suggestions are labelled as model-generated.
 6. The summary is posted as a sticky pull request comment and each finding is posted as an inline review comment on the changed line.

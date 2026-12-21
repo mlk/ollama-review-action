@@ -36115,16 +36115,42 @@ function serializeFindingsJson(findings, warn) {
         : undefined;
     return truncated ? JSON.stringify([truncated]) : '[]';
 }
+/** Truncates text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+function clipBytes(text, maxBytes) {
+    let result = '';
+    let bytes = 0;
+    for (const char of text) {
+        bytes += Buffer.byteLength(char, 'utf8');
+        if (bytes > maxBytes) {
+            break;
+        }
+        result += char;
+    }
+    return result;
+}
+/** Appends an "Other observations" list of findings to a check-run summary. */
+function appendFindings(text, findings) {
+    if (findings.length === 0) {
+        return text;
+    }
+    const items = findings.map((finding) => `- **\`${finding.severity}\`** ${(0, render_1.sanitizeModelText)(finding.title)} - \`${(0, render_1.sanitizeModelText)(finding.path)}\` (line ${finding.line})`);
+    return `${text}\n\n### Other observations\n${items.join('\n')}`;
+}
 async function run(deps = exports.defaultDeps) {
     const config = deps.loadConfig();
     const octokit = deps.getOctokit(config.token);
-    const applyFailGate = (candidates) => {
+    const gateOutcome = (candidates) => {
         const worst = worstCandidate(candidates);
         const failed = worst !== undefined && config.failOn !== 'none' && (0, types_1.meetsThreshold)(worst.severity, config.failOn);
+        return { failed, worst };
+    };
+    const applyFailGate = (candidates) => {
+        const { failed, worst } = gateOutcome(candidates);
         deps.setOutput('failed', failed ? 'true' : 'false');
         if (failed && worst) {
             deps.setFailed(`The review found a ${worst.severity} severity issue (fail_on=${config.failOn}) in ${describeFailSources(worst.sources)}.`);
         }
+        return failed;
     };
     const setNeutralOutputs = () => {
         deps.setOutput('summary', '');
@@ -36155,24 +36181,46 @@ async function run(deps = exports.defaultDeps) {
         if (previousError && config.failOn !== 'none') {
             deps.setOutput('failed', 'true');
             deps.setFailed(`Could not read persisted review findings (${previousError.message}); fail_on=${config.failOn} cannot be evaluated safely.`);
-            return;
+            return { failed: true, findings: [] };
         }
         if (previousError) {
             deps.info(`Persisted unanchored findings could not be read (${previousError.message}); they are not counted toward fail_on.`);
         }
         const carriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
-        deps.setOutput('findings_json', serializeFindingsJson([...(previous?.unanchoredFindings ?? []), ...carriedFindings], (message) => deps.warning(message)));
+        const unanchoredFindings = previous?.unanchoredFindings ?? [];
+        deps.setOutput('findings_json', serializeFindingsJson([...unanchoredFindings, ...carriedFindings], (message) => deps.warning(message)));
         const carried = failCandidates(carriedFindings.map((finding) => finding.severity), 'carried');
         const unanchoredCandidates = config.failOnUnanchored && previous?.unanchoredFindings
             ? failCandidates(previous.unanchoredFindings.map((finding) => finding.severity), 'unanchored')
             : [];
-        applyFailGate([...carried, ...unanchoredCandidates]);
+        const failed = applyFailGate([...carried, ...unanchoredCandidates]);
+        return { failed, findings: [...carriedFindings, ...unanchoredFindings] };
     };
+    // Early-exit paths post a check run so a required `ollama-review` status
+    // check is satisfied rather than left pending forever.
+    const postCheckRun = async (summary, annotations, conclusion) => {
+        if (config.output !== 'comments' && config.postReview) {
+            try {
+                await (0, github_2.createCheckRun)(octokit, pullRequest.headSha, 'ollama-review', 'Ollama Review', clipBytes(summary, 65536), annotations, conclusion);
+            }
+            catch (error) {
+                const message = `Failed to create the check run: ${error.message}`;
+                if (config.output === 'check') {
+                    deps.setFailed(message);
+                }
+                else {
+                    deps.warning(message);
+                }
+            }
+        }
+    };
+    const postEarlyExitCheckRun = (summary, failed, findings) => postCheckRun(appendFindings(summary, findings), [], failed ? 'failure' : 'neutral');
     if (pullRequest.draft && !config.reviewDrafts) {
         deps.info('Pull request is a draft and review_drafts is false - skipping the review.');
         setNeutralOutputs();
         deps.setOutput('summary', 'Skipped: pull request is a draft (review_drafts is false).');
-        await applyCarriedGate();
+        const outcome = await applyCarriedGate();
+        await postEarlyExitCheckRun('Skipped: pull request is a draft (review_drafts is false).', outcome.failed, outcome.findings);
         return;
     }
     deps.info(`Reviewing pull request with model "${config.model}" via ${config.host}.`);
@@ -36180,7 +36228,8 @@ async function run(deps = exports.defaultDeps) {
     if (files.length === 0) {
         deps.info('No changed files to review.');
         setNeutralOutputs();
-        await applyCarriedGate();
+        const outcome = await applyCarriedGate();
+        await postEarlyExitCheckRun('No changed files to review.', outcome.failed, outcome.findings);
         return;
     }
     const selection = (0, select_1.selectFilesWithReasons)(files, config.excludePaths, config.maxFiles, deps.info, deps.warning);
@@ -36189,7 +36238,8 @@ async function run(deps = exports.defaultDeps) {
     if (selected.length === 0) {
         deps.info('Nothing to review after filtering.');
         setNeutralOutputs();
-        await applyCarriedGate();
+        const outcome = await applyCarriedGate();
+        await postEarlyExitCheckRun('Nothing to review after filtering.', outcome.failed, outcome.findings);
         return;
     }
     // Narrow to the files that changed since the last review, so a synchronize
@@ -36208,7 +36258,9 @@ async function run(deps = exports.defaultDeps) {
     catch (error) {
         mergeBaseError = error.message;
     }
-    if (config.incremental) {
+    // Check-only output has no inline comments to carry findings from, so it
+    // must always review the full diff rather than narrow incrementally.
+    if (config.incremental && config.output !== 'check') {
         await loadPrevious();
         if (previousError) {
             throw previousError;
@@ -36231,7 +36283,8 @@ async function run(deps = exports.defaultDeps) {
             if (!mergeBaseMoved && !headChanged) {
                 deps.info(`The head commit has not changed since the last review (${shortSha(previous.headSha)}); nothing to do.`);
                 setNeutralOutputs();
-                await applyCarriedGate();
+                const outcome = await applyCarriedGate();
+                await postEarlyExitCheckRun('No new commits since the last review.', outcome.failed, outcome.findings);
                 return;
             }
             const tryCompare = async (from, to, describe) => {
@@ -36277,10 +36330,11 @@ async function run(deps = exports.defaultDeps) {
                 if (narrowed.length === 0) {
                     deps.info(`No reviewed files changed since the last review (${shortSha(previous.headSha)}); leaving the existing review in place.`);
                     setNeutralOutputs();
-                    await applyCarriedGate();
+                    const outcome = await applyCarriedGate();
                     if (mergeBaseMoved && config.postReview) {
                         await (0, github_2.upsertSummaryComment)(octokit, pullRequest.number, (0, render_1.replaceSummaryMarkerMergeBase)(previous.body, currentMergeBase), render_1.MARKER_SUMMARY);
                     }
+                    await postEarlyExitCheckRun('No reviewed files changed since the last review.', outcome.failed, outcome.findings);
                     return;
                 }
                 incrementalSince = headChanged ? previous.headSha : previous.mergeBaseSha;
@@ -36470,7 +36524,9 @@ async function run(deps = exports.defaultDeps) {
     let carriedFindings = [];
     let resolvedCount = 0;
     let repliedCount = 0;
-    if (config.postReview) {
+    // Post inline comments only when the output mode asks for them; a check-only
+    // run still reads carried findings from the existing comments for the gate.
+    if (config.postReview && config.output !== 'check') {
         const result = await (0, github_2.replaceInlineComments)(octokit, pullRequest.number, comments, render_1.MARKER_INLINE, pullRequest.headSha, processedPathsForComments, changedFilePaths);
         carriedFindings = result.carriedFindings;
         resolvedCount = result.resolvedCount;
@@ -36480,8 +36536,15 @@ async function run(deps = exports.defaultDeps) {
         const fetchedCarriedFindings = await (0, github_2.fetchCarriedInlineFindings)(octokit, pullRequest.number, render_1.MARKER_INLINE);
         carriedFindings = fetchedCarriedFindings.filter((finding) => !processedPathsForComments.has(finding.path));
     }
+    const gateCandidates = [
+        ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
+        ...(config.failOnUnanchored
+            ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
+            : []),
+        ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
+    ];
     const body = (0, render_1.renderSummaryBody)(config.model, summary, anchored, allUnanchored, sawUsage ? totalUsage : undefined, {
-        ...(budgetExhausted
+        ...(budgetExhausted || config.output === 'check'
             ? {}
             : {
                 headSha: pullRequest.headSha || undefined,
@@ -36503,6 +36566,34 @@ async function run(deps = exports.defaultDeps) {
         deps.info('post_review is false - not posting to GitHub.');
         deps.info(body);
     }
+    if (config.output !== 'comments' && config.postReview) {
+        const checkAnnotations = anchored.map((finding) => {
+            const title = Array.from((0, render_1.sanitizeModelText)(finding.title)).slice(0, 255).join('');
+            const body = (0, render_1.sanitizeModelText)(finding.body);
+            return {
+                path: finding.path,
+                start_line: finding.line,
+                // Single line only: multi-line annotation ranges have been rejected in
+                // some Checks API versions, and a single line is safe everywhere.
+                end_line: finding.line,
+                annotation_level: (0, types_1.annotationLevelFor)(finding.severity),
+                title,
+                message: clipBytes(body || title, 65536),
+            };
+        });
+        const gateFailed = gateOutcome(gateCandidates).failed;
+        const conclusion = gateFailed
+            ? 'failure'
+            : budgetExhausted || config.failOn === 'none'
+                ? 'neutral'
+                : 'success';
+        // Name unanchored and carried findings so a failure with no annotation is still explained.
+        const checkSummary = appendFindings((0, render_1.sanitizeModelText)(summary), [
+            ...allUnanchored,
+            ...carriedFindings,
+        ]);
+        await postCheckRun(checkSummary, checkAnnotations, conclusion);
+    }
     try {
         await deps.writeSummary(body);
     }
@@ -36514,13 +36605,7 @@ async function run(deps = exports.defaultDeps) {
     deps.setOutput('comment_id', summaryCommentId);
     deps.setOutput('budget_exhausted', budgetExhausted ? 'true' : 'false');
     deps.setOutput('findings_json', serializeFindingsJson([...anchored, ...allUnanchored, ...carriedFindings], (message) => deps.warning(message)));
-    applyFailGate([
-        ...failCandidates(anchored.map((finding) => finding.severity), 'anchored'),
-        ...(config.failOnUnanchored
-            ? failCandidates(allUnanchored.map((finding) => finding.severity), 'unanchored')
-            : []),
-        ...failCandidates(carriedFindings.map((finding) => finding.severity), 'carried'),
-    ]);
+    applyFailGate(gateCandidates);
 }
 
 
@@ -36662,6 +36747,11 @@ function loadConfig() {
         }
         maxTotalTokens = Math.floor(value);
     }
+    const outputRaw = (0, core_1.getInput)('output').trim().toLowerCase() || 'comments';
+    if (outputRaw !== 'comments' && outputRaw !== 'check' && outputRaw !== 'both') {
+        throw new Error(`Input "output" must be one of comments, check, both, got "${outputRaw}".`);
+    }
+    const output = outputRaw;
     return {
         model,
         apiKey,
@@ -36684,6 +36774,7 @@ function loadConfig() {
         reviewDrafts: getBoolInput('review_drafts', false),
         verify: getBoolInput('verify', false),
         ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+        output,
     };
 }
 
@@ -36896,6 +36987,7 @@ exports.upsertSummaryComment = upsertSummaryComment;
 exports.replaceInlineComments = replaceInlineComments;
 exports.fetchCarriedInlineFindings = fetchCarriedInlineFindings;
 exports.anchorFindings = anchorFindings;
+exports.createCheckRun = createCheckRun;
 const core_1 = __nccwpck_require__(7484);
 const github_1 = __nccwpck_require__(3228);
 const diff_1 = __nccwpck_require__(9952);
@@ -37448,6 +37540,46 @@ function anchorFindings(findings, diffs) {
         unanchored.push(finding);
     }
     return { anchored, unanchored };
+}
+/** GitHub caps check-run annotations at 50 per request; more are appended via update. */
+const MAX_ANNOTATIONS_PER_REQUEST = 50;
+/**
+ * Creates a check run on `headSha` carrying the findings as annotations, with
+ * the given conclusion. Annotations are sent in batches of 50: the first batch
+ * is created with the run, and each later batch is appended with an update.
+ */
+async function createCheckRun(octokit, headSha, name, title, summary, annotations, conclusion) {
+    const { owner, repo } = ownerRepo();
+    const { data } = await octokit.rest.checks.create({
+        owner,
+        repo,
+        name,
+        head_sha: headSha,
+        status: 'completed',
+        conclusion,
+        output: {
+            title,
+            summary,
+            annotations: annotations.slice(0, MAX_ANNOTATIONS_PER_REQUEST),
+        },
+    });
+    for (let index = MAX_ANNOTATIONS_PER_REQUEST; index < annotations.length; index += MAX_ANNOTATIONS_PER_REQUEST) {
+        try {
+            await octokit.rest.checks.update({
+                owner,
+                repo,
+                check_run_id: data.id,
+                output: {
+                    title,
+                    summary,
+                    annotations: annotations.slice(index, index + MAX_ANNOTATIONS_PER_REQUEST),
+                },
+            });
+        }
+        catch (error) {
+            throw new Error(`Failed to append annotation batch at index ${index} (${index} of ${annotations.length} posted): ${error.message}`);
+        }
+    }
 }
 
 
@@ -38672,6 +38804,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.SEVERITIES = void 0;
 exports.isSeverity = isSeverity;
 exports.meetsThreshold = meetsThreshold;
+exports.annotationLevelFor = annotationLevelFor;
 exports.SEVERITIES = ['nit', 'minor', 'major', 'critical', 'blocker'];
 function isSeverity(value) {
     return exports.SEVERITIES.includes(value);
@@ -38679,6 +38812,16 @@ function isSeverity(value) {
 /** Returns true when `severity` is at least as serious as `threshold`. */
 function meetsThreshold(severity, threshold) {
     return exports.SEVERITIES.indexOf(severity) >= exports.SEVERITIES.indexOf(threshold);
+}
+/** Maps a finding severity onto the check-run annotation level. */
+function annotationLevelFor(severity) {
+    if (severity === 'blocker' || severity === 'critical') {
+        return 'failure';
+    }
+    if (severity === 'major' || severity === 'minor') {
+        return 'warning';
+    }
+    return 'notice';
 }
 
 

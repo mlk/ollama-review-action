@@ -2,7 +2,7 @@ import { getInput } from '@actions/core';
 
 import { DEFAULT_TIMEOUT_MS } from './ollama';
 import { isReviewProfile, ReviewProfile, REVIEW_PROFILES } from './prompt';
-import { isSeverity, Severity } from './types';
+import { isSeverity, OutputMode, Severity } from './types';
 
 /** Default per-file cap for context files, in characters. Kept in sync with the
  * context_max_chars input default in action.yml. */
@@ -30,6 +30,7 @@ export interface Config {
   reviewDrafts: boolean;
   verify: boolean;
   maxTotalTokens?: number;
+  output: OutputMode;
 }
 
 function getIntInput(name: string, fallback: number): number {
@@ -181,6 +182,12 @@ export function loadConfig(): Config {
     maxTotalTokens = Math.floor(value);
   }
 
+  const outputRaw = getInput('output').trim().toLowerCase() || 'comments';
+  if (outputRaw !== 'comments' && outputRaw !== 'check' && outputRaw !== 'both') {
+    throw new Error(`Input "output" must be one of comments, check, both, got "${outputRaw}".`);
+  }
+  const output = outputRaw as OutputMode;
+
   return {
     model,
     apiKey,
@@ -203,5 +210,6 @@ export function loadConfig(): Config {
     reviewDrafts: getBoolInput('review_drafts', false),
     verify: getBoolInput('verify', false),
     ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+    output,
   };
 }

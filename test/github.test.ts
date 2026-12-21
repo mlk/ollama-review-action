@@ -3,7 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 
 import * as github from '@actions/github';
 
-import { anchorFindings, compareCommitsSince, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
+import { anchorFindings, compareCommitsSince, createCheckRun, fetchChangedFiles, fetchContextFiles, fetchMergeBase, fetchPreviousReviewMarker, getPullRequestContext, replaceInlineComments, upsertSummaryComment } from '../src/github';
 import { buildFileDiff } from '../src/diff';
 import { Finding } from '../src/types';
 
@@ -1308,6 +1308,155 @@ describe('replaceInlineComments', () => {
     assert.equal(result.posted, 1);
     assert.equal(state.created.length, 1);
     assert.equal(state.replies.length, 0);
+  });
+});
+
+describe('createCheckRun', () => {
+  function annotation(index: number): {
+    path: string;
+    start_line: number;
+    end_line: number;
+    annotation_level: 'notice' | 'warning' | 'failure';
+    title: string;
+    message: string;
+  } {
+    return {
+      path: `src/file-${index}.ts`,
+      start_line: index + 1,
+      end_line: index + 1,
+      annotation_level: 'warning',
+      title: `Finding ${index}`,
+      message: `Body ${index}`,
+    };
+  }
+
+  function octokit(created: unknown[], updated: unknown[]): unknown {
+    return {
+      rest: {
+        checks: {
+          create: async (params: unknown) => {
+            created.push(params);
+            return { data: { id: 42 } };
+          },
+          update: async (params: unknown) => {
+            updated.push(params);
+            return { data: { id: 42 } };
+          },
+        },
+      },
+    };
+  }
+
+  it('creates a completed check run with the first annotations', async () => {
+    const created: unknown[] = [];
+    const updated: unknown[] = [];
+    const annotations = Array.from({ length: 3 }, (_, index) => annotation(index));
+
+    await createCheckRun(
+      octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
+      'sha123',
+      'ollama-review',
+      'Ollama Review',
+      'Summary text',
+      annotations,
+      'success',
+    );
+
+    assert.equal(created.length, 1);
+    assert.equal(updated.length, 0);
+
+    const create = created[0] as Record<string, unknown>;
+    assert.equal(create.name, 'ollama-review');
+    assert.equal(create.head_sha, 'sha123');
+    assert.equal(create.status, 'completed');
+    assert.equal(create.conclusion, 'success');
+    const output = create.output as Record<string, unknown>;
+    assert.equal(output.title, 'Ollama Review');
+    assert.equal(output.summary, 'Summary text');
+    assert.deepEqual(output.annotations, [
+      annotation(0),
+      annotation(1),
+      annotation(2),
+    ]);
+  });
+
+  it('sends exactly 50 annotations in a single create with no update', async () => {
+    const created: unknown[] = [];
+    const updated: unknown[] = [];
+    const annotations = Array.from({ length: 50 }, (_, index) => annotation(index));
+
+    await createCheckRun(
+      octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
+      'sha123',
+      'ollama-review',
+      'Ollama Review',
+      'Summary',
+      annotations,
+      'failure',
+    );
+
+    assert.equal(created.length, 1);
+    assert.equal(updated.length, 0);
+  });
+
+  it('appends annotations beyond 50 in batches via update', async () => {
+    const created: unknown[] = [];
+    const updated: unknown[] = [];
+    const annotations = Array.from({ length: 120 }, (_, index) => annotation(index));
+
+    await createCheckRun(
+      octokit(created, updated) as unknown as ReturnType<typeof github.getOctokit>,
+      'sha123',
+      'ollama-review',
+      'Ollama Review',
+      'Summary',
+      annotations,
+      'neutral',
+    );
+
+    assert.equal(created.length, 1);
+    assert.equal(updated.length, 2);
+
+    const firstCreate = (created[0] as Record<string, unknown>).output as Record<string, unknown>;
+    assert.equal((firstCreate.annotations as unknown[]).length, 50);
+
+    const firstUpdate = (updated[0] as Record<string, unknown>).output as Record<string, unknown>;
+    assert.equal((updated[0] as Record<string, unknown>).check_run_id, 42);
+    assert.equal((updated[0] as Record<string, unknown>).owner, 'owner');
+    assert.equal((updated[0] as Record<string, unknown>).repo, 'repo');
+    assert.equal((firstUpdate.annotations as unknown[]).length, 50);
+    assert.deepEqual(firstUpdate.annotations, annotations.slice(50, 100));
+
+    const secondUpdate = (updated[1] as Record<string, unknown>).output as Record<string, unknown>;
+    assert.equal((secondUpdate.annotations as unknown[]).length, 20);
+    assert.deepEqual(secondUpdate.annotations, annotations.slice(100, 120));
+  });
+
+  it('propagates a failing update with the batch position', async () => {
+    const octokit = {
+      rest: {
+        checks: {
+          create: async () => ({ data: { id: 42 } }),
+          update: async () => {
+            throw new Error('boom');
+          },
+        },
+      },
+    };
+    const annotations = Array.from({ length: 120 }, (_, index) => annotation(index));
+
+    await assert.rejects(
+      createCheckRun(
+        octokit as unknown as ReturnType<typeof github.getOctokit>,
+        'sha123',
+        'ollama-review',
+        'Ollama Review',
+        'Summary',
+        annotations,
+        'neutral',
+      ),
+      /Failed to append annotation batch at index 50 \(50 of 120 posted\): boom/,
+    );
   });
 });
 
