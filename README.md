@@ -113,9 +113,9 @@ The action needs `pull-requests: write` and your `OLLAMA_API_KEY`, so it is wort
 | `context_max_chars` | `12000` | Maximum characters per context file before it is truncated. |
 | `reasoning_effort` | model default | Thinking budget for reasoning models: `low`, `medium`, `high`. |
 | `temperature` | `0.2` | Sampling temperature. |
-| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on files not processed this run (including skipped files); threads the action marked 'appears fixed' are excluded. |
+| `fail_on` | `none` | Fail when a finding of this severity or worse appears: `none`, `nit`, `minor`, `major`, `critical`, `blocker`. Unanchored "Other observations" findings count by default. Carried inline findings count only on files not processed this run (including skipped files); with `post_review: false`, stale comments on re-reviewed files remain posted but do not count. Threads the action marked 'appears fixed' are excluded. |
 | `fail_on_unanchored` | `true` | Count unanchored findings (findings that could not be attached to a diff line) toward `fail_on`. They persist across incremental runs (recorded in the summary comment) until their file is re-reviewed or a full review replaces them. Stored findings are capped (lowest severity dropped first and logged) to keep the comment marker under budget. Set to `false` to only gate on anchored inline findings. |
-| `post_review` | `true` | Set to `false` to print the review to the job log without posting it. |
+| `post_review` | `true` | Set to `false` to print the review to the job log without posting it. With `false`, carried inline findings still count toward `findings_json` and `fail_on` but only for files not re-reviewed this run (none on a full review); stale comments on re-reviewed files remain posted but do not count. |
 | `incremental` | `true` | On pushes to an already-reviewed PR, only re-review changed files. Set `false` to review the full diff every run (more tokens; `findings_json` covers the diff up to 100 KB; skipped files add no new entries, but their earlier inline comments are carried). |
 | `verify` | `false` | Run a second self-critique pass at temperature 0 before posting: the model re-reads the diff and drops findings it cannot point at; on failure the original findings are posted with a warning. Verify tokens count toward the usage footer. The summary text comes from the first pass and is not re-checked. |
 | `max_total_tokens` | unset | Maximum total tokens (review + verify) to spend in one run; unset means unlimited. Before each chunk request, usage so far is compared against this budget and any remaining chunks are skipped when exhausted. Skipped files are listed in the summary under "Not reviewed (budget)", a warning is logged, and `budget_exhausted` is set. A budget-exhausted run omits the incremental baseline so the next run is a full review (raise the budget if it keeps tripping at the same chunk). |
@@ -139,12 +139,12 @@ Anything else fails the action at startup with a clear error, before any network
 
 | Output | Description |
 | --- | --- |
-| `summary` | The overall review summary. |
-| `findings_count` | Number of findings reported as inline comments, including matched findings whose existing comment was kept. |
-| `comment_id` | ID of the pull request comment holding the review summary. |
-| `failed` | `true` when a finding (anchored, or unanchored unless `fail_on_unanchored` is false) reaches `fail_on`. Carried findings count per `fail_on`. Unreadable state fails closed when `fail_on` is set; draft skips re-evaluate the gate against carried findings. |
-| `budget_exhausted` | `true` when `max_total_tokens` stopped remaining chunks from being reviewed. |
-| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). Includes current anchored/unanchored, persisted unanchored, and carried inline findings parsed from not-processed-this-run comments; unanchored `line` is the model's claim, not an anchor. Carried/unanchored entries can exceed `findings_count` (anchored comments, newly posted or kept); no-ops too. Excludes `verify` drops, matching comments/count. Sanitised like comments. Threads the action marked 'appears fixed' are excluded from carried findings. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or body truncation. |
+| `summary` | The model's overall summary; the draft-skip message on a draft skip; empty on a no-op or other early exit. |
+| `findings_count` | Anchored findings this run (posted or kept; with `post_review: false`, only logged); `0` on draft skips, no-ops and early exits. |
+| `comment_id` | ID of the summary comment, or empty when none was posted (`post_review: false`, a draft skip, a no-op, or an early exit). |
+| `failed` | `true` when a finding (anchored, unanchored unless `fail_on_unanchored` is false, or carried) reaches `fail_on`. Unreadable persisted state fails closed when `fail_on` is set; draft skips, no-ops and early exits re-evaluate the gate. |
+| `budget_exhausted` | `true` only when `max_total_tokens` stopped remaining chunks; `false` otherwise. |
+| `findings_json` | Single-line JSON (`path`, `line`, `end_line` if any, `severity`, `title`, `body`). On a review: current anchored/unanchored findings plus carried inline and persisted unanchored findings from files not re-reviewed. On draft skips, no-ops and early exits: carried inline plus persisted unanchored findings (and `failed` re-evaluates against them); if persisted state is unreadable, nothing is re-emitted and `failed` fails closed. Carried/unanchored entries can exceed `findings_count`; unanchored `line` is the model's claim, not an anchor. Excludes `verify` drops; sanitised like comments; threads the action marked 'appears fixed' are excluded. Always valid JSON (`[]` when empty, even `post_review: false`). Bounded to 100 KB (Linux ~128 KiB; Windows ~32K chars - use a file there): drop entries whose non-body fields overflow, then lowest-severity to fit, truncating a lone body; else `[]`. Comments stay; warn on drop or truncation. |
 
 
 ### Using `findings_json` downstream
@@ -252,7 +252,7 @@ You can also add one-off instructions with the `prompt` input:
 
 Before posting, model output is sanitised: action markers are stripped, external markdown images are neutralised into links (images inside fenced code blocks and single-line code spans are preserved; raw `<img>` tags are removed everywhere outside fenced code blocks), and findings/suggestions are labelled as model-generated.
 6. The summary is posted as a sticky pull request comment and each finding is posted as an inline review comment on the changed line.
-7. When the pull request is pushed to again, the action compares the head commit and merge base against the values recorded in the summary comment and re-reviews only the files that changed since then; the rest of the pull request is left alone. If the base was rewritten or retargeted it falls back to a full review. The previous summary comment is edited in place; on re-reviewed files, findings that still reproduce keep their comment, and stale threads get an "appears fixed" reply and are resolved via `resolveReviewThread` when permitted, so stale reviews never pile up; the summary reports the resolved and reply-only counts.
+7. When the pull request is pushed to again, the action re-reviews only the files that changed since the last review and edits the previous summary comment in place; see "Incremental re-reviews" for the details.
 
 ## Incremental re-reviews
 
