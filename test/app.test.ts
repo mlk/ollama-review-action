@@ -364,7 +364,13 @@ describe('run', () => {
   it('builds annotations with path, lines and a severity-derived level', async () => {
     await run(deps(recorded, { loadConfig: () => config({ output: 'check' }) }, oneFile));
 
-    const output = recorded.checkRuns[0]?.output as { annotations: Array<Record<string, unknown>> };
+    const output = recorded.checkRuns[0]?.output as {
+      title: string;
+      summary: string;
+      annotations: Array<Record<string, unknown>>;
+    };
+    assert.ok(output.title, 'Checks API requires output.title');
+    assert.ok(output.summary);
     assert.equal(output.annotations.length, 1);
     const annotation = output.annotations[0];
     assert.equal(annotation?.path, 'src/app.ts');
@@ -373,6 +379,17 @@ describe('run', () => {
     assert.equal(annotation?.annotation_level, 'warning');
     assert.equal(annotation?.title, 'Something is wrong');
     assert.equal(annotation?.message, 'Here is why.');
+  });
+
+  it('bounds the check-run summary to the Checks API cap', async () => {
+    const chat: Deps['chat'] = async () => ({
+      content: JSON.stringify({ summary: 'x'.repeat(70000), findings: [] }),
+    });
+
+    await run(deps(recorded, { loadConfig: () => config({ output: 'check' }), chat }, oneFile));
+
+    const output = recorded.checkRuns[0]?.output as { summary: string };
+    assert.ok(Buffer.byteLength(output.summary, 'utf8') <= 65536);
   });
 
   it('clips annotation titles and messages to the Checks API caps', async () => {
@@ -2295,6 +2312,16 @@ describe('run', () => {
       assert.equal((recorded.checkRuns[0]?.output as { annotations: unknown[] }).annotations.length, 0);
     });
 
+    it('does not create a check run on a draft skip with post_review=false', async () => {
+      setDraft(true);
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'check', postReview: false }) }, oneFile),
+      );
+
+      assert.equal(recorded.checkRuns.length, 0);
+    });
+
     it('posts a failure check run on a draft skip when a carried finding fails the gate', async () => {
       setDraft(true);
       const seed = {
@@ -2507,6 +2534,21 @@ describe('run', () => {
       const seed = {
         issueComments: [previousSummary],
         compare: { behind_by: 0, files: [{ filename: 'src/app.ts' }] },
+      };
+
+      await run(
+        deps(recorded, { loadConfig: () => config({ output: 'check' }) }, twoFiles, {}, seed),
+      );
+
+      const prompt = recorded.prompts.join('\n');
+      assert.match(prompt, /src\/app\.ts/);
+      assert.match(prompt, /src\/other\.ts/);
+    });
+
+    it('does a full review with output=check even when nothing changed', async () => {
+      const seed = {
+        issueComments: [previousSummary],
+        compare: { behind_by: 0, files: [] },
       };
 
       await run(
